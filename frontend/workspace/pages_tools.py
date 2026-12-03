@@ -144,7 +144,7 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
             fields = {f["key"]: _field(f) for f in tool["fields"]}
             ui.button("Run", icon="play_arrow", on_click=lambda: run()).classes("rb-primary mt-3")
         prog = ui.column().classes("w-full")
-        results = ui.column().classes("w-full")
+        results = ui.column().classes("w-full").style("scroll-margin-top: 72px")  # clear the sticky header
 
     def params() -> dict:
         out = {}
@@ -165,10 +165,11 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
                 if j["status"] != "succeeded":
                     return
                 with prog:
-                    with ui.row().classes("items-center gap-2"):
-                        ui.label(s.get("message", "")).classes("font-semibold text-green-800")
-                        ui.button("Show matches" if s.get("n_results") else "OK", on_click=lambda: show(j["id"])).props("flat color=primary")
+                    ui.label(s.get("message", "")).classes("font-semibold text-green-800")
                 await show(j["id"])
+                # matches render below the progress; bring their header (count, Select all, Tag) into view
+                ui.run_javascript(f"setTimeout(() => getHtmlElement({results.id}).scrollIntoView("
+                                  "{behavior: 'smooth', block: 'start'}), 100)")
             JobProgress(r["job_id"], done, follow=True)
 
     async def show(job_id: int):
