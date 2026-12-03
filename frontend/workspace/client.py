@@ -42,7 +42,7 @@ async def _req(method: str, path: str, **kw: Any) -> Any:
     return r.json() if "json" in ct else r.text
 
 
-async def get(path: str, **params: Any) -> Any:
+async def get(path: str, /, **params: Any) -> Any:
     return await _req("GET", path, params={k: v for k, v in params.items() if v is not None})
 
 
@@ -58,7 +58,7 @@ async def patch(path: str, body: Any = None) -> Any:
     return await _req("PATCH", path, json=body or {})
 
 
-async def delete(path: str, body: Any = None, **params: Any) -> Any:
+async def delete(path: str, /, body: Any = None, **params: Any) -> Any:
     return await _req("DELETE", path, json=body, params=params or None)
 
 
