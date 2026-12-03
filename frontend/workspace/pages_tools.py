@@ -1,0 +1,211 @@
+"""Transform + Investigate sections and the results page."""
+
+from __future__ import annotations
+
+from nicegui import ui
+
+from frontend.workspace import client as api
+from frontend.workspace.components import JobProgress, ResultGrid, ScopePicker, path_input, prep_dialog
+from frontend.workspace.shell import active_case_id, card, fmt_eta, frame
+
+TOOL_ICONS = {
+    "image_matching": "image_search", "search_images": "manage_search", "find_face": "face", "search_text": "text_snippet",
+    "deepfakes": "gpp_maybe", "age_gender": "groups",
+}
+TX_ICONS = {"transcribe_audio": "record_voice_over", "describe_images": "description", "extract_text": "article", "summarize_docs": "summarize"}
+
+
+def _cards(items: list[dict], base: str, icons: dict, suffix: str = "") -> None:
+    with ui.element("div").classes("w-full grid gap-4").style("grid-template-columns: repeat(auto-fill, minmax(320px,1fr))"):
+        for i, t in enumerate(items, 1):
+            with ui.element("div").classes("rb-card p-5"):
+                with ui.row().classes("items-center gap-3"):
+                    ui.icon(icons.get(t["key"], "build")).classes("text-3xl text-[#881c1c]")
+                    ui.label(f"{i}. {t['title']}").classes("text-xl font-bold")
+                ui.label(t["summary"]).classes("rb-muted")
+                if t.get("available") is False:
+                    ui.label(t.get("reason") or "unavailable").classes("text-sm text-red-700")
+                if t.get("model"):
+                    ui.label(f"Model: {t['model']}").classes("text-xs rb-muted")
+                ui.button("Run", on_click=lambda k=t["key"]: ui.navigate.to(f"{base}/{k}{suffix}")).classes("rb-primary mt-2")
+
+
+# ---------------------------------------------------------------------------
+# Transform
+# ---------------------------------------------------------------------------
+@ui.page("/transform")
+async def transform_page() -> None:
+    col = await frame("transform", "Transform", "Turn data archives into derived data archives that can be searched, reviewed, tagged and exported.")
+    with col:
+        _cards(await api.get("/transforms"), "/transform", TX_ICONS)
+
+
+@ui.page("/transform/{key}")
+async def transform_tool(key: str) -> None:
+    tx = next(t for t in await api.get("/transforms") if t["key"] == key)
+    col = await frame("transform", tx["title"], tx["summary"])
+    with col:
+        with card():
+            picker = ScopePicker("Run on", hint="Creates or extends one derived archive per source archive. Only files without an output are processed.")
+            plan_box = ui.column().classes("w-full gap-1 mt-2")
+            run_btn = ui.button("Run", on_click=lambda: run()).classes("rb-primary mt-2")
+        prog = ui.column().classes("w-full")
+
+    state: dict = {"plan": None}
+
+    async def refresh_plan():
+        s = picker.value()
+        plan_box.clear()
+        if not s:
+            return
+        p = await api.post(f"/transforms/{key}/plan", {"scope": s})
+        state["plan"] = p
+        with plan_box:
+            if not p["groups"]:
+                ui.label("Nothing in this scope that this transform applies to.").classes("text-amber-700")
+            for g in p["groups"]:
+                ui.label(f"{g['archive']['label']} → {g['derived_label']}: {g['missing']} file(s) to process" + (f" (≈ {fmt_eta(g['eta_s'])})" if g["missing"] else " — up to date")).classes("text-sm")
+            for u in p["unavailable"]:
+                ui.label(u["reason"]).classes("text-sm text-red-700")
+        run_btn.set_enabled(bool(p["needs_work"]) and not p["unavailable"])
+
+    picker.on_change = refresh_plan
+
+    async def submit():
+        r = await api.post("/jobs", {"type": "transform", "transform": key, "scope": picker.value()})
+        prog.clear()
+        with prog, card():
+            async def done(j):
+                s = j.get("result_summary") or {}
+                if j["status"] == "succeeded":
+                    ui.notify(s.get("message", "Done"), type="positive", timeout=8000)
+                await refresh_plan()
+            JobProgress(r["job_id"], done)
+
+    async def run():
+        p = state["plan"]
+        if not p:
+            return
+        groups = [{"label": g["derived_label"], "steps": [{"label": tx["title"], "missing": g["missing"], "eta_s": g["eta_s"]}], "ready": []}
+                  for g in p["groups"] if g["missing"]]
+        prep_dialog({"groups": groups, "total_eta_s": p["total_eta_s"], "rough": p["rough"], "scope_label": p["scope_label"], "unavailable": p["unavailable"]},
+                    f"Create or extend {len(groups)} derived archive(s)", submit, tool_eta_s=0)
+
+    await picker.load()
+
+
+# ---------------------------------------------------------------------------
+# Investigate
+# ---------------------------------------------------------------------------
+@ui.page("/investigate")
+async def investigate_page(archive: int | None = None) -> None:
+    col = await frame("investigate", "Investigate", "Targeted tools. Each runs on a case, a single data archive or a tag, and prepares what it needs.")
+    with col:
+        tools = await api.get("/tools")
+        _cards(tools, "/investigate", TOOL_ICONS, f"?archive={archive}" if archive else "")
+
+
+def _field(f: dict):
+    t = f["type"]
+    if t == "file":
+        return path_input(f["label"], mode="file", exts=(".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic"))
+    if t == "text":
+        return ui.input(f["label"]).props("outlined").classes("w-full")
+    if t == "number":
+        return ui.number(f["label"], value=f.get("default")).props("outlined").classes("w-72")
+    if t == "select":
+        return ui.select({o["key"]: o["label"] for o in f["options"]}, value=f.get("default"), label=f["label"]).props("outlined").classes("w-96")
+    if t == "multi":
+        ui.label(f["label"]).classes("font-semibold")
+        boxes = {}
+        with ui.column().classes("gap-0"):
+            for o in f["options"]:
+                boxes[o["key"]] = ui.checkbox(o["label"], value=o["key"] in (f.get("default") or []))
+
+        class Multi:
+            @property
+            def value(self):
+                return [k for k, b in boxes.items() if b.value]
+
+        return Multi()
+    return ui.input(f["label"])
+
+
+@ui.page("/investigate/{key}")
+async def investigate_tool(key: str, archive: int | None = None, tag: int | None = None) -> None:
+    tool = next(t for t in await api.get("/tools") if t["key"] == key)
+    col = await frame("investigate", tool["title"], tool["summary"])
+    with col:
+        with card():
+            picker = ScopePicker("Run on", hint="On a case, the tool covers every relevant data archive in it; on a tag, every file with that tag.")
+            if tool.get("hint"):
+                ui.label(tool["hint"]).classes("text-sm text-amber-800")
+            ui.separator().classes("my-2")
+            fields = {f["key"]: _field(f) for f in tool["fields"]}
+            ui.button("Run", icon="play_arrow", on_click=lambda: run()).classes("rb-primary mt-3")
+        prog = ui.column().classes("w-full")
+        results = ui.column().classes("w-full")
+
+    def params() -> dict:
+        out = {}
+        for k, el in fields.items():
+            v = el.value
+            if v in ("", None):
+                continue
+            out[k] = v
+        return out
+
+    async def submit(scope: dict, p: dict):
+        r = await api.post("/jobs", {"type": "tool", "tool": key, "scope": scope, "params": p})
+        prog.clear()
+        results.clear()
+        with prog, card():
+            async def done(j):
+                s = j.get("result_summary") or {}
+                if j["status"] != "succeeded":
+                    return
+                with prog:
+                    with ui.row().classes("items-center gap-2"):
+                        ui.label(s.get("message", "")).classes("font-semibold text-green-800")
+                        ui.button("Show matches" if s.get("n_results") else "OK", on_click=lambda: show(j["id"])).props("flat color=primary")
+                await show(j["id"])
+            JobProgress(r["job_id"], done)
+
+    async def show(job_id: int):
+        res = await api.get(f"/jobs/{job_id}/results")
+        results.clear()
+        with results:
+            settings = {s["key"]: s["value"] for s in await api.get("/settings")}
+            ResultGrid(res["rows"], blur=bool(settings.get("blur_default", True)), case_id=active_case_id())
+
+    async def run():
+        scope = picker.value()
+        if not scope:
+            ui.notify("Choose what to run on", type="warning")
+            return
+        p = params()
+        missing = [f["label"] for f in tool["fields"] if f.get("required") and not p.get(f["key"])]
+        if missing:
+            ui.notify(f"Required: {', '.join(missing)}", type="warning")
+            return
+        plan = await api.post(f"/tools/{key}/plan", {"scope": scope, "params": p})
+        if plan["unavailable"]:
+            ui.notify("; ".join(u["reason"] for u in plan["unavailable"]), type="negative")
+            return
+        if plan["needs_prep"]:
+            prep_dialog(plan, tool["title"], lambda: submit(scope, p))
+        else:
+            await submit(scope, p)
+
+    preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)
+    await picker.load(preset)
+
+
+@ui.page("/results/{job_id}")
+async def results_page(job_id: int) -> None:
+    j = await api.get(f"/jobs/{job_id}")
+    col = await frame("investigate", j["title"], (j.get("result_summary") or {}).get("message"))
+    res = await api.get(f"/jobs/{job_id}/results")
+    settings = {s["key"]: s["value"] for s in await api.get("/settings")}
+    with col:
+        ResultGrid(res["rows"], blur=bool(settings.get("blur_default", True)), case_id=j.get("case_id"))

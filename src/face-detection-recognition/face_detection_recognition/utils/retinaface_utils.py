@@ -591,12 +591,15 @@ def process_retinaface_detections(
             logger.error(f"Error processing face {i}: {e!s}")
             continue
 
+    if not detections:  # no faces: previously crashed with an unbound ``i`` below
+        return face_embeddings
+
     # Generate embedding
     try:
         embeddings = get_embedding(detections, model_name, "base")
 
     except Exception as e:
-        logger.error(f"Error getting embedding for face {i}: {e!s}")
+        logger.error(f"Error getting face embeddings: {e!s}")
 
     for i in range(len(embeddings)):
         if embeddings[i] is not None:
@@ -755,12 +758,15 @@ def process_retinaface_detections_for_facenet512(
                 logger.error(f"Error processing face {i}: {e!s}")
                 continue
 
+    if not detections:  # no faces: previously crashed with an unbound ``i`` below
+        return face_embeddings
+
     # Generate embedding
     try:
         embeddings = get_embedding(detections, model_name, "base")
 
     except Exception as e:
-        logger.error(f"Error getting embedding for face {i}: {e!s}")
+        logger.error(f"Error getting face embeddings: {e!s}")
 
     i = 0
     for num_detections in detections_per_image:
@@ -1024,12 +1030,15 @@ def process_retinaface_detections_for_arcface(
                 logger.error(f"Error processing face {i}: {e!s}")
                 continue
 
+    if not detections:  # no faces: previously crashed with an unbound ``i`` below
+        return face_embeddings
+
     # Generate embedding
     try:
         embeddings = get_embedding(detections, model_name, "base")
 
     except Exception as e:
-        logger.error(f"Error getting embedding for face {i}: {e!s}")
+        logger.error(f"Error getting face embeddings: {e!s}")
 
     i = 0
     for num_detections in detections_per_image:
