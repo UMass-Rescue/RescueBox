@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nicegui import ui
+from nicegui import app, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress, ScopePicker, file_facts, tag_dialog
@@ -130,7 +130,8 @@ async def review_session(sid: int, blur: int = 1) -> None:
     sess = data["session"]
     browse_only = sess["browse_only"]
     col = await frame("review", None)
-    state = {"status": "all" if browse_only else "unreviewed", "cur": 0, "blur": bool(blur), "revealed": set(), "archives": None}
+    state = {"status": "all" if browse_only else "unreviewed", "cur": 0, "blur": bool(blur), "revealed": set(), "archives": None,
+             "size": int(app.storage.user.get("review_page_size", 48))}
     if not browse_only and data["counts"]["unreviewed"] == 0:
         state["status"] = "all"
 
@@ -149,16 +150,19 @@ async def review_session(sid: int, blur: int = 1) -> None:
         bar_row = ui.row().classes("w-full items-center gap-3")
         with ui.row().classes("w-full no-wrap gap-4 items-start"):
             side = ui.column().classes("w-56 shrink-0 rb-card p-3 gap-1")
-            grid = ui.element("div").classes("grow grid gap-2").style("grid-template-columns: repeat(auto-fill, minmax(150px,1fr));")
+            with ui.column().classes("grow gap-2 min-w-0").style("scroll-margin-top: 72px") as center:
+                pager = ui.row().classes("w-full items-center gap-2")
+                grid = ui.element("div").classes("w-full grid gap-2").style("grid-template-columns: repeat(auto-fill, minmax(150px,1fr));")
+                pager_bottom = ui.row().classes("w-full items-center justify-center gap-2")
             detail = ui.column().classes("w-[420px] shrink-0 rb-card p-4 gap-2")
-        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · ↑/↓ move a row · Space or R reveal/blur · T tag · N note · scroll with the mouse").classes("text-xs rb-muted")
+        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · ↑/↓ move a row · PgUp/PgDn page · Space or R reveal/blur · T tag · N note · scroll with the mouse").classes("text-xs rb-muted")
     # Space and the arrows drive the review grid, so stop the browser from also scrolling the page with them
     # (except while typing in a field). The mouse wheel / trackpad still scrolls.
     ui.add_body_html("""<script>
     window.addEventListener('keydown', (e) => {
       const t = e.target, tag = (t && t.tagName) || '';
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || (t && t.isContentEditable)) return;
-      if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+      if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(e.key)) e.preventDefault();
     }, {capture: true});
     </script>""")
 
@@ -197,11 +201,29 @@ async def review_session(sid: int, blur: int = 1) -> None:
             for a in data["archives"]:
                 on = state["archives"] is None or a["id"] in state["archives"]
                 ui.checkbox(a["label"], value=on, on_change=lambda e, aid=a["id"]: toggle_archive(aid, e.value)).classes("text-sm")
+        size = state["size"]
+        n_pages = max(1, -(-len(items) // size))
+        page = min(state["cur"] // size, n_pages - 1)
+        start = page * size
+        for row, full in ((pager, True), (pager_bottom, False)):
+            row.clear()
+            if len(items) <= size and not full:
+                continue
+            with row:
+                if full:
+                    ui.label(f"{start + 1 if items else 0}–{min(start + size, len(items))} of {len(items)}").classes("text-sm rb-muted")
+                    ui.space()
+                ui.button(icon="chevron_left", on_click=lambda: goto_page(-1)).props("flat dense round").set_enabled(page > 0)
+                ui.label(f"Page {page + 1} of {n_pages}").classes("text-sm")
+                ui.button(icon="chevron_right", on_click=lambda: goto_page(1)).props("flat dense round").set_enabled(page < n_pages - 1)
+                if full:
+                    ui.select({24: "24 per page", 48: "48 per page", 96: "96 per page"}, value=size,
+                              on_change=lambda e: set_page_size(e.value)).props("dense outlined options-dense").classes("w-36")
         grid.clear()
         with grid:
             if not items:
                 ui.label("Nothing to show. Switch to All to see decided files.").classes("rb-muted")
-            for i, it in enumerate(items[:400]):
+            for i, it in enumerate(items[start:start + size], start=start):
                 cls = "rb-tile" + (" cur" if i == state["cur"] else "")
                 with ui.element("div").classes(cls).on("click", lambda i=i: select(i)):
                     blur_cls = "rb-blur" if state["blur"] and it["sha"] not in state["revealed"] else ""
@@ -257,6 +279,21 @@ async def review_session(sid: int, blur: int = 1) -> None:
                 ui.button("Save note", on_click=lambda: save_note(note.value)).props("flat dense color=primary")
                 if v.get("reviewer") or v.get("decided_at"):
                     ui.label(f"{v.get('reviewer') or 'unknown reviewer'} · {str(v.get('decided_at'))[:16].replace('T', ' ')}").classes("text-xs rb-muted")
+
+    def goto_page(delta: int) -> None:
+        items = data["items"]
+        size = state["size"]
+        n_pages = max(1, -(-len(items) // size))
+        page = min(max(state["cur"] // size + delta, 0), n_pages - 1)
+        if page * size != state["cur"] - state["cur"] % size or delta == 0:
+            state["cur"] = page * size
+            render()
+            ui.run_javascript(f"setTimeout(() => getHtmlElement({center.id}).scrollIntoView({{block: 'start'}}), 50)")
+
+    def set_page_size(size: int) -> None:
+        state["size"] = int(size)
+        app.storage.user["review_page_size"] = int(size)
+        render()
 
     def select(i: int):
         state["cur"] = i
@@ -323,6 +360,8 @@ async def review_session(sid: int, blur: int = 1) -> None:
                 render()
                 ui.run_javascript("setTimeout(() => { const el = document.querySelector('.rb-tile.cur');"
                                   " if (el) { el.style.scrollMarginTop = '72px'; el.scrollIntoView({block: 'nearest'}); } }, 50)")
+        elif k in ("PageDown", "PageUp"):
+            goto_page(1 if k == "PageDown" else -1)
         elif k in (" ", "Space", "r", "R"):
             reveal()
         elif k in ("t", "T") and items:
