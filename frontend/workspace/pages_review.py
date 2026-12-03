@@ -151,7 +151,16 @@ async def review_session(sid: int, blur: int = 1) -> None:
             side = ui.column().classes("w-56 shrink-0 rb-card p-3 gap-1")
             grid = ui.element("div").classes("grow grid gap-2").style("grid-template-columns: repeat(auto-fill, minmax(150px,1fr));")
             detail = ui.column().classes("w-[420px] shrink-0 rb-card p-4 gap-2")
-        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · R reveal/blur · Space page down · T tag · N note").classes("text-xs rb-muted")
+        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · ↑/↓ move a row · Space or R reveal/blur · T tag · N note · scroll with the mouse").classes("text-xs rb-muted")
+    # Space and the arrows drive the review grid, so stop the browser from also scrolling the page with them
+    # (except while typing in a field). The mouse wheel / trackpad still scrolls.
+    ui.add_body_html("""<script>
+    window.addEventListener('keydown', (e) => {
+      const t = e.target, tag = (t && t.tagName) || '';
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || (t && t.isContentEditable)) return;
+      if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+    }, {capture: true});
+    </script>""")
 
     async def reload():
         nonlocal data
@@ -217,7 +226,7 @@ async def review_session(sid: int, blur: int = 1) -> None:
                 raw(f'<img src="{api.full(it["sha"])}" class="{"" if revealed else "rb-blur"}" style="width:100%;border-radius:8px">').on(
                     "click", lambda: reveal())
                 if not revealed:
-                    ui.label("Click or press R to reveal").classes("text-xs rb-muted")
+                    ui.label("Click or press Space to reveal").classes("text-xs rb-muted")
             elif f["media_kind"] == "text":
                 txt = await api.get(f"/files/{it['sha']}/text")
                 ui.label(txt[:1500]).classes("text-xs whitespace-pre-wrap bg-slate-50 p-2 rounded max-h-64 overflow-auto")
@@ -301,13 +310,20 @@ async def review_session(sid: int, blur: int = 1) -> None:
         items = data["items"]
         if k in ("1", "2", "3"):
             await verdict(int(k))
-        elif k in ("ArrowRight", "j", "J", "ArrowDown"):
-            state["cur"] = min(state["cur"] + 1, max(0, len(items) - 1))
-            render()
-        elif k in ("ArrowLeft", "k", "K", "ArrowUp"):
-            state["cur"] = max(state["cur"] - 1, 0)
-            render()
-        elif k in ("r", "R"):  # Space is left to the browser for paging down
+        elif k in ("ArrowRight", "j", "J", "ArrowLeft", "k", "K", "ArrowDown", "ArrowUp"):
+            step = 1
+            if k in ("ArrowDown", "ArrowUp"):  # one grid row
+                step = int(await ui.run_javascript(
+                    f"getComputedStyle(getHtmlElement({grid.id})).gridTemplateColumns.split(' ').length") or 1)
+            if k in ("ArrowLeft", "k", "K", "ArrowUp"):
+                step = -step
+            new = state["cur"] + step
+            if 0 <= new < len(items):
+                state["cur"] = new
+                render()
+                ui.run_javascript("setTimeout(() => { const el = document.querySelector('.rb-tile.cur');"
+                                  " if (el) { el.style.scrollMarginTop = '72px'; el.scrollIntoView({block: 'nearest'}); } }, 50)")
+        elif k in (" ", "Space", "r", "R"):
             reveal()
         elif k in ("t", "T") and items:
             await tag_dialog(items[state["cur"]]["members"], reload)
