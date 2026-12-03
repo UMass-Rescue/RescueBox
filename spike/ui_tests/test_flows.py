@@ -8,6 +8,14 @@ from nicegui.testing import User
 API = "http://127.0.0.1:8010/api/workspace"
 
 
+async def open_case123(user: User) -> None:
+    """Make case123 the open case, as a user would (other cases may exist and sort first)."""
+    await user.open("/cases/1")
+    await user.should_see("Open this case", retries=20)
+    user.find("Open this case").click()
+    await user.should_see("Case: case123", retries=20)
+
+
 async def test_home_and_cases(user: User) -> None:
     await user.open("/")
     await user.should_see("1. Cases")
@@ -29,6 +37,7 @@ async def test_import_preview(user: User) -> None:
 
 
 async def test_find_face_shows_preparation_dialog(user: User) -> None:
+    await open_case123(user)
     await user.open("/investigate/find_face")
     await user.should_see("case case123", retries=20)
     user.find(kind=ui.input, content="Photo of the person").type(
@@ -73,11 +82,13 @@ async def test_results_grid_tagging(user: User) -> None:
 
 
 async def test_transform_page_shows_plan(user: User) -> None:
+    await open_case123(user)
     await user.open("/transform/describe_images")
     await user.should_see("Descriptions (moondream)", retries=30)
 
 
 async def test_export_vics_from_ui(user: User) -> None:
+    await open_case123(user)
     await user.open("/export/vics")
     await user.should_see("case case123", retries=20)
     user.find("Export").click()
@@ -91,3 +102,10 @@ async def test_archive_review_is_browse_only(user: User) -> None:
     await user.open(f"/review/session/{r.json()['session_id']}")
     await user.should_see("browse + tag only", retries=20)
     await user.should_not_see("VERDICT")
+
+
+async def test_import_browse_opens_folder_picker(user: User) -> None:
+    await user.open("/import")
+    await user.should_see("Pre-processing")
+    user.find("Browse").click()
+    await user.should_see("Select this folder", retries=20)
