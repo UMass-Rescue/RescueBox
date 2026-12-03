@@ -18,7 +18,7 @@ spike/stop_spike.sh
 * Model files: the gitignored `onnx_models/*.onnx` must exist in this checkout (symlink them from your main
   checkout). Whisper base and BGE-M3 download on first use; Ollama needs `qwen3-vl:4b-instruct`
   (essay hashes), `moondream` (Describe Images) and `gemma3:1b` (Summarize).
-* To start over: stop the spike, `DROP DATABASE rescuebox_spike` and delete `~/.rescuebox/spike`.
+* To start over: `spike/reset_spike.sh` (asks first; drops `rescuebox_spike` and deletes `~/.rescuebox/spike`).
 
 ## Demo script (≈ 10 minutes with the bundled fixtures)
 
