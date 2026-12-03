@@ -79,6 +79,6 @@ async def export_form(key: str) -> None:
                         with ui.row().classes("items-center gap-2"):
                             ui.label(s.get("message", "Export complete")).classes("font-semibold text-green-800")
                             ui.button("Open folder", icon="folder_open", on_click=lambda: open_folder(s["path"])).props("flat color=primary")
-            JobProgress(r["job_id"], done)
+            JobProgress(r["job_id"], done, follow=True)
 
     await picker.load()

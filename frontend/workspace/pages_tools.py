@@ -80,7 +80,7 @@ async def transform_tool(key: str) -> None:
                 if j["status"] == "succeeded":
                     ui.notify(s.get("message", "Done"), type="positive", timeout=8000)
                 await refresh_plan()
-            JobProgress(r["job_id"], done)
+            JobProgress(r["job_id"], done, follow=True)
 
     async def run():
         p = state["plan"]
@@ -169,7 +169,7 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
                         ui.label(s.get("message", "")).classes("font-semibold text-green-800")
                         ui.button("Show matches" if s.get("n_results") else "OK", on_click=lambda: show(j["id"])).props("flat color=primary")
                 await show(j["id"])
-            JobProgress(r["job_id"], done)
+            JobProgress(r["job_id"], done, follow=True)
 
     async def show(job_id: int):
         res = await api.get(f"/jobs/{job_id}/results")

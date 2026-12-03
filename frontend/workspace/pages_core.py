@@ -390,10 +390,7 @@ async def import_page() -> None:
                             ui.label(msg).classes("text-green-800 font-semibold")
                             if s.get("cases"):
                                 ui.button("Open case", on_click=lambda: ui.navigate.to(f"/cases/{body['case_id']}")).props("flat color=primary")
-            JobProgress(r["job_id"], done)
-        # bring the progress bars into view once they have rendered
-        ui.timer(0.2, lambda: ui.run_javascript(
-            f'getHtmlElement({progress_box.id}).scrollIntoView({{behavior: "smooth", block: "start"}})'), once=True)
+            JobProgress(r["job_id"], done, follow=True)
 
 
 # ---------------------------------------------------------------------------

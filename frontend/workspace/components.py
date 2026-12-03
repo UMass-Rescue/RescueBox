@@ -190,8 +190,12 @@ class ScopePicker:
 # Job progress (grouped steps, n/total, ETA, cancel)
 # ---------------------------------------------------------------------------
 class JobProgress:
-    def __init__(self, job_id: int, on_done: Callable[[dict], Any] | None = None, compact: bool = False):
+    def __init__(self, job_id: int, on_done: Callable[[dict], Any] | None = None, compact: bool = False,
+                 follow: bool = False):
+        """follow: scroll to the bottom of the page whenever new steps appear, so every bar is visible."""
         self.job_id = job_id
+        self.follow = follow
+        self._n_steps = 0
         self.on_done = on_done
         self.compact = compact
         self.done_called = False
@@ -204,6 +208,9 @@ class JobProgress:
         except Exception:  # noqa: BLE001
             return
         self.render(j)
+        if self.follow and len(j["steps"]) > self._n_steps:
+            self._n_steps = len(j["steps"])
+            ui.run_javascript("setTimeout(() => window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'}), 50)")
         if j["status"] not in ("queued", "running") and not self.done_called:
             self.done_called = True
             self.timer.deactivate()

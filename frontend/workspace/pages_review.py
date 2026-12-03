@@ -117,7 +117,7 @@ async def review_config(archive: int | None = None, tag: int | None = None) -> N
             async def done(j):
                 if j["status"] == "succeeded":
                     ui.navigate.to(f"/review/session/{j['result_summary']['session_id']}{q}")
-            JobProgress(r["job_id"], done)
+            JobProgress(r["job_id"], done, follow=True)
 
     picker.on_change = refresh
     preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)
