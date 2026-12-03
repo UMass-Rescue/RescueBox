@@ -315,9 +315,8 @@ async def import_page() -> None:
 
             ui.label("Parameters").classes("font-semibold mt-3")
             with ui.row().classes("w-full gap-3 no-wrap"):
-                label = ui.input("Archive label").props("outlined").classes("grow")
-                desc = ui.input("Description (optional)").props("outlined").classes("grow")
-            ui.label("Defaults to the folder or UFDR name").classes("text-xs rb-muted -mt-2")
+                label = ui.input("Archive label").props('outlined hint="Defaults to the folder or UFDR name"').classes("grow")
+                desc = ui.input("Description (optional)").props("outlined bottom-slots").classes("grow")
             ui.label("Pre-processing").classes("font-semibold mt-3")
             with ui.element("div").classes("w-full grid gap-2").style("grid-template-columns: 1fr 1fr"):
                 with ui.element("div").classes("rb-card p-3"):
@@ -392,6 +391,9 @@ async def import_page() -> None:
                             if s.get("cases"):
                                 ui.button("Open case", on_click=lambda: ui.navigate.to(f"/cases/{body['case_id']}")).props("flat color=primary")
             JobProgress(r["job_id"], done)
+        # bring the progress bars into view once they have rendered
+        ui.timer(0.2, lambda: ui.run_javascript(
+            f'getHtmlElement({progress_box.id}).scrollIntoView({{behavior: "smooth", block: "start"}})'), once=True)
 
 
 # ---------------------------------------------------------------------------
