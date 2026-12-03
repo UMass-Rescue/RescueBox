@@ -41,13 +41,53 @@ async def test_find_face_shows_preparation_dialog(user: User) -> None:
 async def test_review_session_verdict(user: User) -> None:
     async with httpx.AsyncClient() as c:
         r = await c.post(f"{API}/review/sessions", json={"scope": {"kind": "case", "id": 1}, "filters": [{"key": "unreviewed"}], "stack": True})
-    sid = r.json()["session_id"]
+        sid = r.json()["session_id"]
+        reviewed = lambda: c.get(f"{API}/review/sessions/{sid}", params={"status": "reviewed"})  # noqa: E731
+        before = {it["sha"] for it in (await reviewed()).json()["items"]}
     await user.open(f"/review/session/{sid}")
-    await user.should_see("of 20 reviewed", retries=20)
+    await user.should_see(f"{len(before)} of", retries=20)
     await user.should_see("VERDICT", retries=20)
     user.find("1 Relevant").click()
-    await user.should_see("1 of 20 reviewed", retries=30)
-    async with httpx.AsyncClient() as c:  # clean up so the demo starts unreviewed
-        sess = (await c.get(f"{API}/review/sessions/{sid}", params={"status": "reviewed"})).json()
-        for it in sess["items"]:
-            await c.delete(f"{API}/verdicts", params={"case_id": 1, "sha256": it["sha"]})
+    await user.should_see(f"{len(before) + 1} of", retries=30)
+    async with httpx.AsyncClient() as c:  # remove only the verdict this test added
+        after = (await c.get(f"{API}/review/sessions/{sid}", params={"status": "reviewed"})).json()["items"]
+        new = [it["sha"] for it in after if it["sha"] not in before]
+        assert len(new) == 1
+        await c.delete(f"{API}/verdicts", params={"case_id": 1, "sha256": new[0]})
+
+
+async def test_results_grid_tagging(user: User) -> None:
+    await user.open("/results/3")
+    await user.should_see("result(s)", retries=20)
+    user.find("Select all").click()
+    user.find("Tag selected").click()
+    await user.should_see("Tags belong to files, not to a job", retries=10)
+    user.find(kind=ui.input, content="…or a new tag").type("UI test tag")
+    user.find("Tag").click()
+    await user.should_see("tagged 'UI test tag'", retries=20)
+    async with httpx.AsyncClient() as c:
+        tags = (await c.get(f"{API}/tags")).json()
+        t = next(t for t in tags if t["name"] == "UI test tag")
+        assert t["n_files"] > 0
+        await c.delete(f"{API}/tags/{t['id']}")
+
+
+async def test_transform_page_shows_plan(user: User) -> None:
+    await user.open("/transform/describe_images")
+    await user.should_see("Descriptions (moondream)", retries=30)
+
+
+async def test_export_vics_from_ui(user: User) -> None:
+    await user.open("/export/vics")
+    await user.should_see("case case123", retries=20)
+    user.find("Export").click()
+    await user.should_see("Export complete", retries=60)
+
+
+async def test_archive_review_is_browse_only(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        r = await c.post(f"{API}/review/sessions", json={"scope": {"kind": "archive", "id": 2}, "filters": [], "stack": True})
+        assert (await c.put(f"{API}/verdicts", json={"sha256": "x", "category": 1})).status_code == 422
+    await user.open(f"/review/session/{r.json()['session_id']}")
+    await user.should_see("browse + tag only", retries=20)
+    await user.should_not_see("VERDICT")
