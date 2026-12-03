@@ -33,7 +33,7 @@ spike/stop_spike.sh
    archive with estimates → *Run all*. Results are blurred and greyscale; Select all → Tag "Subject A".
    Try Search Text ("two men shaking hands"), Search Images, Find Face Match, Detect Deepfakes, Age & Gender.
 5. **Review** → case123 narrowed to tag *Subject A*; filters Unreviewed + Deduplicate by PDQ/semantic hash;
-   the funnel shows counts. In the session: `1`/`2`/`3` decide and advance, `←/→` move, `Space` reveals,
+   the funnel shows counts. In the session: `1`/`2`/`3` decide and advance, `←/→` move, `R` reveals (Space pages down),
    `T` tags, `N` notes. Review the *tag* alone (no case) → browse-and-tag only.
 6. **Export** → VICS JSON for case123, Reviewed files report, CASE JSON-LD (validates with `case_validate`),
    Semantic hash metadata, Derived archive files → *Open folder*.

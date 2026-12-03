@@ -151,7 +151,7 @@ async def review_session(sid: int, blur: int = 1) -> None:
             side = ui.column().classes("w-56 shrink-0 rb-card p-3 gap-1")
             grid = ui.element("div").classes("grow grid gap-2").style("grid-template-columns: repeat(auto-fill, minmax(150px,1fr));")
             detail = ui.column().classes("w-[420px] shrink-0 rb-card p-4 gap-2")
-        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · Space reveal · T tag · N note").classes("text-xs rb-muted")
+        ui.label("Keys: 1/2/3 verdict + next · ←/→ or J/K move · R reveal/blur · Space page down · T tag · N note").classes("text-xs rb-muted")
 
     async def reload():
         nonlocal data
@@ -217,7 +217,7 @@ async def review_session(sid: int, blur: int = 1) -> None:
                 raw(f'<img src="{api.full(it["sha"])}" class="{"" if revealed else "rb-blur"}" style="width:100%;border-radius:8px">').on(
                     "click", lambda: reveal())
                 if not revealed:
-                    ui.label("Click or press Space to reveal").classes("text-xs rb-muted")
+                    ui.label("Click or press R to reveal").classes("text-xs rb-muted")
             elif f["media_kind"] == "text":
                 txt = await api.get(f"/files/{it['sha']}/text")
                 ui.label(txt[:1500]).classes("text-xs whitespace-pre-wrap bg-slate-50 p-2 rounded max-h-64 overflow-auto")
@@ -307,7 +307,7 @@ async def review_session(sid: int, blur: int = 1) -> None:
         elif k in ("ArrowLeft", "k", "K", "ArrowUp"):
             state["cur"] = max(state["cur"] - 1, 0)
             render()
-        elif k in (" ", "Space"):
+        elif k in ("r", "R"):  # Space is left to the browser for paging down
             reveal()
         elif k in ("t", "T") and items:
             await tag_dialog(items[state["cur"]]["members"], reload)
