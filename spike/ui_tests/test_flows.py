@@ -109,3 +109,12 @@ async def test_import_browse_opens_folder_picker(user: User) -> None:
     await user.should_see("Pre-processing")
     user.find("Browse").click()
     await user.should_see("Select this folder", retries=20)
+
+
+async def test_browse_remembers_last_folder(user: User) -> None:
+    from frontend.workspace.components import _remember_browse_dir
+
+    await user.open("/import")
+    _remember_browse_dir(__import__("os").path.expanduser("~/.rescuebox/spike"))
+    user.find("Browse").click()
+    await user.should_see("thumbs", retries=20)  # a subfolder of the remembered folder

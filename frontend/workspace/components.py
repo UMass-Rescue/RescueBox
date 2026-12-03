@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from nicegui import ui
+from nicegui import app, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.shell import active_case_id, fmt_eta, raw
@@ -16,8 +16,23 @@ KIND_LABEL = {"case": "Case", "archive": "Data archive", "tag": "Tag"}
 # ---------------------------------------------------------------------------
 # File / folder browsing (server-side listing; backend and UI run on this machine)
 # ---------------------------------------------------------------------------
+def _last_browse_dir() -> str:
+    """The folder the file browser last showed (per user, survives reloads); home on first use."""
+    try:
+        return app.storage.user.get("last_browse_dir") or "~"
+    except RuntimeError:  # no user storage outside a page context
+        return "~"
+
+
+def _remember_browse_dir(path: str) -> None:
+    try:
+        app.storage.user["last_browse_dir"] = path
+    except RuntimeError:
+        pass
+
+
 async def browse(on_pick: Callable[[str], Any], mode: str = "dir", start: str | None = None, exts: tuple[str, ...] = ()) -> None:
-    state = {"path": start or "~"}
+    state = {"path": start or _last_browse_dir()}
     with ui.dialog() as dlg, ui.card().classes("w-[720px] max-w-[95vw]"):
         ui.label("Select folder" if mode == "dir" else "Select file").classes("text-lg font-bold")
         loc = ui.label().classes("font-mono text-sm rb-muted")
@@ -30,6 +45,7 @@ async def browse(on_pick: Callable[[str], Any], mode: str = "dir", start: str | 
                 ui.notify(e.detail, type="warning")
                 return
             state["path"] = d["path"]
+            _remember_browse_dir(d["path"])
             loc.text = d["path"]
             lst.clear()
             with lst:

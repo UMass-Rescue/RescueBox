@@ -479,7 +479,7 @@ def reset_setting(key: str) -> dict:
 @router.get("/fs/list")
 def fs_list(path: str = "~", files: bool = True) -> dict[str, Any]:
     p = Path(path).expanduser().resolve()
-    if not p.is_dir():
+    while not p.is_dir() and p != p.parent:  # a remembered folder may have been moved or deleted
         p = p.parent
     try:
         entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
