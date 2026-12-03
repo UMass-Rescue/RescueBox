@@ -54,10 +54,11 @@ async def test_review_session_verdict(user: User) -> None:
         reviewed = lambda: c.get(f"{API}/review/sessions/{sid}", params={"status": "reviewed"})  # noqa: E731
         before = {it["sha"] for it in (await reviewed()).json()["items"]}
     await user.open(f"/review/session/{sid}")
-    await user.should_see(f"{len(before)} of", retries=20)
     await user.should_see("VERDICT", retries=20)
+    total = (await asyncio.to_thread(lambda: httpx.get(f"{API}/review/sessions/{sid}"))).json()["counts"]["all"]
+    await user.should_see(f"{len(before)} of {total} reviewed", retries=20)  # not "Page 1 of 1"
     user.find("1 Relevant").click()
-    await user.should_see(f"{len(before) + 1} of", retries=30)
+    await user.should_see(f"{len(before) + 1} of {total} reviewed", retries=30)
     async with httpx.AsyncClient() as c:  # remove only the verdict this test added
         after = (await c.get(f"{API}/review/sessions/{sid}", params={"status": "reviewed"})).json()["items"]
         new = [it["sha"] for it in after if it["sha"] not in before]
