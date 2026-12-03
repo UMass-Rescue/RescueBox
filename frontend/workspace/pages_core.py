@@ -8,7 +8,7 @@ from nicegui import ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress, confirm_typed, path_input
-from frontend.workspace.shell import active_case_id, card, fmt_bytes, fmt_eta, frame, set_active_case
+from frontend.workspace.shell import active_case_id, card, fmt_bytes, fmt_eta, frame, page_dialog, set_active_case
 
 SECTIONS = [
     ("Cases", "/cases", "folder_shared", "Optional groupings of data archives."),
@@ -56,7 +56,8 @@ async def home() -> None:
 # ---------------------------------------------------------------------------
 def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool = False) -> None:
     kind = {"folder": "Folder", "ufdr": "UFDR", "derived": "Derived"}.get(a["kind"], a["kind"])
-    with ui.element("div").classes("rb-card p-4 w-full" + (" ml-8 bg-slate-50" if nested else "")):
+    with ui.element("div").classes("rb-card p-4 " + ("ml-8 bg-slate-50" if nested else "w-full")).style(
+            "width: calc(100% - 2rem)" if nested else ""):
         with ui.row().classes("w-full items-center"):
             ui.icon("subdirectory_arrow_right" if nested else ("smartphone" if a["kind"] == "ufdr" else "folder")).classes("text-2xl text-[#881c1c]")
             with ui.column().classes("gap-0 grow"):
@@ -91,7 +92,7 @@ def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool
 
 
 def rename_dialog(a: dict, on_change) -> None:
-    with ui.dialog() as dlg, ui.card().classes("w-[480px]"):
+    with page_dialog() as dlg, ui.card().classes("w-[480px]"):
         ui.label("Rename data archive").classes("text-lg font-bold")
         inp = ui.input("Archive label", value=a["label"]).props("outlined").classes("w-full")
 
@@ -123,14 +124,17 @@ async def delete_archive_dialog(a: dict, on_change=None) -> None:
     else:
         lines = [
             f"**This cannot be undone.** RescueBox will remove for **{arch['label']}**:",
-            f"- {p['n_unique']:,} file record(s) with their hashes, embeddings and texts"
-            + (f" ({p['n_shared']:,} shared with other archives are kept)" if p["n_shared"] else ""),
+            f"- {p['n_unique']:,} file record(s) that only this archive"
+            + (" and its derived archives hold" if p["derived"] else " holds")
+            + ", with their hashes, embeddings and texts",
             "- thumbnails, working copies and extracted files",
         ]
         if p["derived"]:
             lines.append(f"- {len(p['derived'])} derived archive(s): " + ", ".join(d["label"] for d in p["derived"]))
         if p["n_verdicts"] or p["n_tags"]:
             lines.append(f"- {p['n_verdicts']} verdict(s) and {p['n_tags']} tag assignment(s) on that content")
+        if p["n_shared"]:
+            lines.append(f"{p['n_shared']:,} file(s) that other archives also hold are kept, with their hashes and verdicts.")
         note = f"Your source {'UFDR' if arch['kind'] == 'ufdr' else 'folder'} {arch['source_path']} is not touched."
 
     async def go():
@@ -173,7 +177,7 @@ async def cases_page(new: int = 0) -> None:
 
     async def new_case_dialog():
         archives = [a for a in await api.get("/archives") if a["parent_archive_id"] is None]
-        with ui.dialog() as dlg, ui.card().classes("w-[560px]"):
+        with page_dialog() as dlg, ui.card().classes("w-[560px]"):
             ui.label("New case").classes("text-xl font-bold")
             num = ui.input("Case Number/ID *").props("outlined").classes("w-full")
             inv = ui.input("Investigators").props("outlined").classes("w-full")
@@ -236,7 +240,7 @@ async def case_page(cid: int) -> None:
         cc = await api.get(f"/cases/{cid}")
         have = {a["id"] for a in cc["archives"]}
         options = {a["id"]: a["label"] for a in await api.get("/archives") if a["parent_archive_id"] is None and a["id"] not in have}
-        with ui.dialog() as dlg, ui.card().classes("w-[480px]"):
+        with page_dialog() as dlg, ui.card().classes("w-[480px]"):
             ui.label("Attach data archive").classes("text-lg font-bold")
             if not options:
                 ui.label("Every data archive is already attached.").classes("rb-muted")

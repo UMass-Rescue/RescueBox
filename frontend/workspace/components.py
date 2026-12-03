@@ -8,7 +8,7 @@ from typing import Any
 from nicegui import app, ui
 
 from frontend.workspace import client as api
-from frontend.workspace.shell import active_case_id, fmt_eta, raw
+from frontend.workspace.shell import active_case_id, fmt_eta, page_dialog, raw
 
 KIND_LABEL = {"case": "Case", "archive": "Data archive", "tag": "Tag"}
 
@@ -33,7 +33,7 @@ def _remember_browse_dir(path: str) -> None:
 
 async def browse(on_pick: Callable[[str], Any], mode: str = "dir", start: str | None = None, exts: tuple[str, ...] = ()) -> None:
     state = {"path": start or _last_browse_dir()}
-    with ui.dialog() as dlg, ui.card().classes("w-[720px] max-w-[95vw]"):
+    with page_dialog() as dlg, ui.card().classes("w-[720px] max-w-[95vw]"):
         ui.label("Select folder" if mode == "dir" else "Select file").classes("text-lg font-bold")
         loc = ui.label().classes("font-mono text-sm rb-muted")
         lst = ui.column().classes("w-full gap-0 max-h-[50vh] overflow-auto")
@@ -256,7 +256,7 @@ class JobProgress:
 # ---------------------------------------------------------------------------
 def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta_s: float = 5.0) -> None:
     total = (plan.get("prep_eta_s") or plan.get("total_eta_s") or 0) + tool_eta_s
-    with ui.dialog() as dlg, ui.card().classes("w-[680px] max-w-[95vw]"):
+    with page_dialog() as dlg, ui.card().classes("w-[680px] max-w-[95vw]"):
         ui.label("Some preparation will run first").classes("text-xl font-bold")
         ui.label(
             f"{tool_title} needs data that hasn't been computed for every file in {plan.get('scope_label', 'this scope')} yet. "
@@ -304,7 +304,7 @@ async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None) 
         ui.notify("Select files first", type="warning")
         return
     tags = await api.get("/tags")
-    with ui.dialog() as dlg, ui.card().classes("w-[520px]"):
+    with page_dialog() as dlg, ui.card().classes("w-[520px]"):
         ui.label(f"Tag {len(shas)} file(s)").classes("text-xl font-bold")
         sel = ui.select({t["id"]: t["name"] for t in tags}, label="Existing tag", with_input=True).props("outlined clearable").classes("w-full")
         new = ui.input("…or a new tag").props("outlined").classes("w-full")
@@ -400,7 +400,7 @@ class ResultGrid:
 
 async def file_dialog(sha: str, case_id: int | None = None) -> None:
     f = await api.get(f"/files/{sha}", case_id=case_id)
-    with ui.dialog() as dlg, ui.card().classes("w-[900px] max-w-[95vw]"):
+    with page_dialog() as dlg, ui.card().classes("w-[900px] max-w-[95vw]"):
         with ui.row().classes("w-full no-wrap gap-4"):
             if f["media_kind"] == "image":
                 ui.image(api.full(sha)).classes("w-1/2 rounded")
@@ -461,7 +461,7 @@ def file_facts(f: dict) -> None:
 # ---------------------------------------------------------------------------
 def confirm_typed(title: str, lines: list[str], must_type: str, button: str, on_confirm: Callable[[], Any], note: str | None = None,
                   extra: Callable[[], Any] | None = None) -> None:
-    with ui.dialog() as dlg, ui.card().classes("w-[620px] max-w-[95vw]"):
+    with page_dialog() as dlg, ui.card().classes("w-[620px] max-w-[95vw]"):
         ui.label(title).classes("text-xl font-bold text-red-800")
         for ln in lines:
             ui.markdown(ln).classes("text-sm")

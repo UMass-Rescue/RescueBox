@@ -142,3 +142,13 @@ def fmt_bytes(n: int | None) -> str:
             return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
         n /= 1024
     return f"{n:.1f} PB"
+
+
+def page_dialog() -> ui.dialog:
+    """A dialog attached to the page layout rather than the current slot.
+
+    Handlers run inside the slot of the element that fired them; a dialog created from a menu item would
+    become a child of the closing menu and only appear after the next redraw.
+    """
+    with ui.context.client.layout:
+        return ui.dialog()
