@@ -24,8 +24,9 @@ spike/stop_spike.sh
 
 1. **Cases** → New case `case123`, investigator `mike` → the header chip shows *Case: case123*.
 2. **Import** → Folder `src-tauri/demo/image-matching` as `laptop-photos` (MD5, PDQ, Semantic on);
-   then UFDR `src-tauri/demo/ufdr-mount/inputs/test.ufdr` as `Pixel 7 seized phone`. Watch step progress;
-   the UFDR shows the device name and "report MD5s verified".
+   then UFDR `src-tauri/demo/ufdr-mount/inputs/test.ufdr` as `Pixel 7 seized phone`. Each shows *Submitted* with **View job** (step
+   progress lives on the job page) and the header shows *N jobs running*; a notification with *Open case* appears on
+   whatever page you are on when it finishes. The UFDR job reports the device name and "report MD5s verified".
 3. **Transform** → Describe Images and Transcribe Audio on case123 → derived archives appear nested under
    their parents on the case page. Re-running processes 0 files.
 4. **Investigate** → Image Matching on case123 with a Merkel photo (copy one out of the demo folder),
@@ -36,7 +37,7 @@ spike/stop_spike.sh
    the funnel shows counts. In the session: `1`/`2`/`3` decide and advance, `←/→` move, `↑/↓` move a row, `PgUp/PgDn` change page, `Space` (or `R`) reveals — these keys never scroll the page,
    `T` tags, `N` notes. Review the *tag* alone (no case) → browse-and-tag only.
 6. **Export** → VICS JSON for case123, Reviewed files report, CASE JSON-LD (validates with `case_validate`),
-   Semantic hash metadata, Derived archive files → *Open folder*.
+   Semantic hash metadata, Derived archive files → *Submitted*, then the notification's *Open folder*.
 7. **Delete** → on the case page, ⋮ → *Delete permanently…* on a transformation (type its label);
    the source evidence is never touched (only `~/.rescuebox/spike` content is removed).
 
