@@ -15,7 +15,7 @@ import sys
 
 # Importing the page modules registers their @ui.page routes. Reload when already imported so the
 # NiceGUI test plugin (which re-runs this file per test) gets the routes again.
-for _name in ("pages_core", "pages_tools", "pages_review", "pages_export"):
+for _name in ("jobs_ui", "pages_core", "pages_tools", "pages_review", "pages_export"):
     _mod = f"frontend.workspace.{_name}"
     if _mod in sys.modules:
         importlib.reload(sys.modules[_mod])

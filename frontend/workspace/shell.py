@@ -106,6 +106,9 @@ async def frame(active: str = "", title: str | None = None, subtitle: str | None
             for label, href in NAV:
                 cls = "active" if label.lower() == active else ""
                 raw(f'<a class="{cls}" href="{href}">{label}</a>')
+        from frontend.workspace.jobs_ui import header_widgets  # noqa: PLC0415 — jobs_ui imports this module
+
+        header_widgets()  # "N jobs running" + completion notifications
         ui.button(icon="settings", on_click=lambda: ui.navigate.to("/settings")).props("flat round dense color=white")
         with ui.button(icon="help_outline").props("flat round dense color=white"):
             with ui.menu():

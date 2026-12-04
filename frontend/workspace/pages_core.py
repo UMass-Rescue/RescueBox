@@ -8,6 +8,7 @@ from nicegui import ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress, confirm_typed, path_input
+from frontend.workspace.jobs_ui import job_actions, submitted_notice, watch
 from frontend.workspace.shell import active_case_id, card, fmt_bytes, fmt_eta, frame, page_dialog, set_active_case
 
 SECTIONS = [
@@ -139,7 +140,8 @@ async def delete_archive_dialog(a: dict, on_change=None) -> None:
 
     async def go():
         r = await api.delete(f"/archives/{a['id']}", confirm_label=arch["label"])
-        ui.notify(f"Deleting '{arch['label']}'… (job #{r['job_id']})")
+        watch(r["job_id"])  # notification when the deletion finishes
+        ui.notify(f"Deleting '{arch['label']}' in the background…")
         if on_change:
             ui.timer(2.0, on_change, once=True)
 
@@ -307,6 +309,7 @@ async def import_page() -> None:
     cases = await api.get("/cases")
     state = {"kind": "folder", "preview": None}
     with col:
+        progress_box = ui.column().classes("w-full")  # above the form, so the Submitted notice is seen
         with card():
             ui.label("Data to ingest").classes("font-semibold")
             ui.toggle({"folder": "Folder", "ufdr": "UFDR file"}, value="folder", on_change=lambda e: (state.__setitem__("kind", e.value), path.set_value(""), preview_box.clear())).props("no-caps")
@@ -339,7 +342,6 @@ async def import_page() -> None:
             with ui.row().classes("mt-3 gap-2"):
                 ui.button("Cancel", on_click=lambda: ui.navigate.to("/")).props("outline")
                 ui.button("Submit job", on_click=lambda: submit()).classes("rb-primary")
-        progress_box = ui.column().classes("w-full")
 
     def refresh_eta():
         p = state["preview"]
@@ -382,19 +384,14 @@ async def import_page() -> None:
         except api.ApiError as e:
             ui.notify(e.detail, type="negative")
             return
-        progress_box.clear()
-        with progress_box, card():
-            async def done(j):
-                s = j.get("result_summary") or {}
-                if j["status"] == "succeeded":
-                    msg = f"Import complete — Data archive '{s['label']}': {s['n_files']} files." + (f" Attached to {', '.join(s['cases'])}." if s.get("cases") else "")
-                    ui.notify(msg, type="positive", timeout=8000)
-                    with progress_box:
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label(msg).classes("text-green-800 font-semibold")
-                            if s.get("cases"):
-                                ui.button("Open case", on_click=lambda: ui.navigate.to(f"/cases/{body['case_id']}")).props("flat color=primary")
-            JobProgress(r["job_id"], done, follow=True)
+        submitted_notice(progress_box, r["job_id"], f"Import '{body['label'] or (state['preview'] or {}).get('default_label', '')}'")
+        # the form stays ready for the next import
+        path.set_value("")
+        label.set_value("")
+        desc.set_value("")
+        state["preview"] = None
+        preview_box.clear()
+        refresh_eta()
 
 
 # ---------------------------------------------------------------------------
@@ -415,10 +412,9 @@ async def jobs_page() -> None:
                     ui.label(f"#{j['id']} · {str(j['created_at'])[:19].replace('T', ' ')}").classes("text-xs rb-muted")
                     if s.get("message"):
                         ui.label(s["message"]).classes("text-sm")
-                    if j["type"] == "tool" and j["status"] == "succeeded":
-                        ui.button("Show results", on_click=lambda j=j: ui.navigate.to(f"/results/{j['id']}")).props("flat dense color=primary")
-                    if j["type"] == "review_prepare" and s.get("session_id"):
-                        ui.button("Open review", on_click=lambda s=s: ui.navigate.to(f"/review/session/{s['session_id']}")).props("flat dense color=primary")
+                    ui.button("Details", on_click=lambda j=j: ui.navigate.to(f"/jobs/{j['id']}")).props("flat dense no-caps")
+                    for lbl, icon, fn in job_actions(j):
+                        ui.button(lbl, icon=icon, on_click=fn).props("flat dense no-caps color=primary")
 
 
 # ---------------------------------------------------------------------------

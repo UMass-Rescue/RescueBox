@@ -1,26 +1,15 @@
-"""Export: choose an export, scope, folder and options; step progress; Open folder."""
+"""Export: choose an export, scope, folder and options; runs as a background job (Open folder on completion)."""
 
 from __future__ import annotations
-
-import subprocess
-import sys
 
 from nicegui import ui
 
 from frontend.workspace import client as api
-from frontend.workspace.components import JobProgress, ScopePicker, path_input
+from frontend.workspace.components import ScopePicker, path_input
+from frontend.workspace.jobs_ui import submitted_notice
 from frontend.workspace.shell import card, frame
 
 ICONS = {"vics": "shield", "semantic_hashes": "fingerprint", "reviewed_report": "summarize", "case_jsonld": "account_tree", "derived": "drive_file_move"}
-
-
-def open_folder(path: str) -> None:
-    if sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", path])
-    elif sys.platform == "win32":
-        subprocess.Popen(["explorer", "/select,", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
 
 
 @ui.page("/export")
@@ -46,6 +35,7 @@ async def export_form(key: str) -> None:
     settings = {s["key"]: s["value"] for s in await api.get("/settings")}
     col = await frame("export", e["title"], e["summary"])
     with col:
+        prog = ui.column().classes("w-full")  # above the form, so the Submitted notice is seen
         with card():
             picker = ScopePicker("Scope", narrow="case" in e["scopes"], kinds=tuple(e["scopes"]))
             out = path_input("Output folder", mode="dir")
@@ -61,7 +51,6 @@ async def export_form(key: str) -> None:
             if key == "vics":
                 ui.label("Verdict → VICS category mapping is set in Settings (an agency decision).").classes("text-xs rb-muted")
             ui.button("Export", icon="ios_share", on_click=lambda: run()).classes("rb-primary mt-2")
-        prog = ui.column().classes("w-full")
 
     async def run():
         scope = picker.value()
@@ -70,15 +59,6 @@ async def export_form(key: str) -> None:
             return
         r = await api.post("/jobs", {"type": "export", "exporter": key, "scope": scope, "out_dir": out.value,
                                      "options": {k: cb.value for k, cb in opts.items()}})
-        prog.clear()
-        with prog, card():
-            async def done(j):
-                s = j.get("result_summary") or {}
-                if j["status"] == "succeeded":
-                    with prog:
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label(s.get("message", "Export complete")).classes("font-semibold text-green-800")
-                            ui.button("Open folder", icon="folder_open", on_click=lambda: open_folder(s["path"])).props("flat color=primary")
-            JobProgress(r["job_id"], done, follow=True)
+        submitted_notice(prog, r["job_id"], f"Export {e['title']}")
 
     await picker.load()

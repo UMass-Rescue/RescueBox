@@ -5,7 +5,8 @@ from __future__ import annotations
 from nicegui import app, ui
 
 from frontend.workspace import client as api
-from frontend.workspace.components import JobProgress, ScopePicker, file_facts, tag_dialog
+from frontend.workspace.components import ScopePicker, file_facts, tag_dialog
+from frontend.workspace.jobs_ui import StatusLine
 from frontend.workspace.shell import card, fmt_eta, frame, raw
 
 CAT = {1: ("Relevant", "v1"), 2: ("Second look", "v2"), 3: ("Not relevant", "v3")}
@@ -111,13 +112,16 @@ async def review_config(archive: int | None = None, tag: int | None = None) -> N
             ui.navigate.to(f"/review/session/{r['session_id']}{q}")
             return
         prog.clear()
-        with prog, card():
-            ui.label("Preparing filters…").classes("font-semibold")
+        with prog:
+            ui.label("Preparing filters — the review opens when they are ready.").classes("text-sm rb-muted")
 
             async def done(j):
                 if j["status"] == "succeeded":
                     ui.navigate.to(f"/review/session/{j['result_summary']['session_id']}{q}")
-            JobProgress(r["job_id"], done, follow=True)
+                else:
+                    start_btn.enable()
+            start_btn.disable()
+            StatusLine(r["job_id"], done)
 
     picker.on_change = refresh
     preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from nicegui import ui
 
 from frontend.workspace import client as api
-from frontend.workspace.components import JobProgress, ResultGrid, ScopePicker, path_input, prep_dialog
+from frontend.workspace.components import ResultGrid, ScopePicker, path_input, prep_dialog
+from frontend.workspace.jobs_ui import StatusLine, submitted_notice
 from frontend.workspace.shell import active_case_id, card, fmt_eta, frame
 
 TOOL_ICONS = {
@@ -45,11 +48,11 @@ async def transform_tool(key: str) -> None:
     tx = next(t for t in await api.get("/transforms") if t["key"] == key)
     col = await frame("transform", tx["title"], tx["summary"])
     with col:
+        prog = ui.column().classes("w-full")  # above the form, so the Submitted notice is seen
         with card():
             picker = ScopePicker("Run on", hint="Creates or extends one derived archive per source archive. Only files without an output are processed.")
             plan_box = ui.column().classes("w-full gap-1 mt-2")
             run_btn = ui.button("Run", on_click=lambda: run()).classes("rb-primary mt-2")
-        prog = ui.column().classes("w-full")
 
     state: dict = {"plan": None}
 
@@ -73,14 +76,8 @@ async def transform_tool(key: str) -> None:
 
     async def submit():
         r = await api.post("/jobs", {"type": "transform", "transform": key, "scope": picker.value()})
-        prog.clear()
-        with prog, card():
-            async def done(j):
-                s = j.get("result_summary") or {}
-                if j["status"] == "succeeded":
-                    ui.notify(s.get("message", "Done"), type="positive", timeout=8000)
-                await refresh_plan()
-            JobProgress(r["job_id"], done, follow=True)
+        submitted_notice(prog, r["job_id"], f"{tx['title']} on {state['plan'].get('scope_label', 'the selection')}")
+        run_btn.disable()  # this scope is now queued; changing the scope re-plans
 
     async def run():
         p = state["plan"]
@@ -142,7 +139,7 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
                 ui.label(tool["hint"]).classes("text-sm text-amber-800")
             ui.separator().classes("my-2")
             fields = {f["key"]: _field(f) for f in tool["fields"]}
-            ui.button("Run", icon="play_arrow", on_click=lambda: run()).classes("rb-primary mt-3")
+            run_btn = ui.button("Run", icon="play_arrow", on_click=lambda: run()).classes("rb-primary mt-3")
         prog = ui.column().classes("w-full")
         results = ui.column().classes("w-full").style("scroll-margin-top: 72px")  # clear the sticky header
 
@@ -155,22 +152,29 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
             out[k] = v
         return out
 
-    async def submit(scope: dict, p: dict):
-        r = await api.post("/jobs", {"type": "tool", "tool": key, "scope": scope, "params": p})
+    def follow(job_id: int, scroll: bool = True, note: str | None = None) -> None:
+        """Inline status line for a run of this tool; the matches appear here when it completes."""
         prog.clear()
         results.clear()
-        with prog, card():
-            async def done(j):
-                s = j.get("result_summary") or {}
-                if j["status"] != "succeeded":
-                    return
-                with prog:
-                    ui.label(s.get("message", "")).classes("font-semibold text-green-800")
-                await show(j["id"])
-                # matches render below the progress; bring their header (count, Select all, Tag) into view
+        run_btn.disable()
+
+        async def done(j: dict) -> None:
+            run_btn.enable()
+            if j["status"] != "succeeded":
+                return
+            await show(j["id"])
+            if scroll:  # bring the results header (count, Select all, Tag) into view
                 ui.run_javascript(f"setTimeout(() => getHtmlElement({results.id}).scrollIntoView("
                                   "{behavior: 'smooth', block: 'start'}), 100)")
-            JobProgress(r["job_id"], done, follow=True)
+
+        with prog:
+            if note:
+                ui.label(note).classes("text-sm rb-muted")
+            StatusLine(job_id, done, reveal=scroll)
+
+    async def submit(scope: dict, p: dict):
+        r = await api.post("/jobs", {"type": "tool", "tool": key, "scope": scope, "params": p})
+        follow(r["job_id"])
 
     async def show(job_id: int):
         res = await api.get(f"/jobs/{job_id}/results")
@@ -200,6 +204,17 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
 
     preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)
     await picker.load(preset)
+
+    # Coming back to the page: pick up a run of this tool that is still going, or show the last one (≤ 1 h old).
+    last = await api.get("/jobs", type="tool", tool_key=key, limit=1)
+    if last:
+        j = last[0]
+        if j["status"] in ("queued", "running"):
+            follow(j["id"], scroll=False)
+        elif j["status"] == "succeeded" and j.get("finished_at"):
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(str(j["finished_at"]))
+            if age.total_seconds() < 3600:
+                follow(j["id"], scroll=False, note=f"Your last run ({round(age.total_seconds() / 60)} min ago): {j['title']}")
 
 
 @ui.page("/results/{job_id}")

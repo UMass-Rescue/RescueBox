@@ -332,8 +332,14 @@ def create_job(body: dict = Body(...)) -> dict:
 
 
 @router.get("/jobs")
-def list_jobs(limit: int = 50) -> list[dict]:
-    rows = q("SELECT * FROM jobs ORDER BY id DESC LIMIT :l", l=limit)
+def list_jobs(limit: int = 50, active: bool = False, tool_key: str | None = None, type: str | None = None) -> list[dict]:  # noqa: A002
+    """Newest first. active=true → queued/running only (the header indicator); tool_key/type narrow to one tool."""
+    rows = q(
+        "SELECT * FROM jobs WHERE (NOT :active OR status IN ('queued', 'running')) "
+        "AND (CAST(:k AS text) IS NULL OR tool_key = :k) AND (CAST(:t AS text) IS NULL OR type = :t) "
+        "ORDER BY id DESC LIMIT :l",
+        active=active, k=tool_key, t=type, l=limit,
+    )
     for r in rows:
         r["steps"] = q("SELECT * FROM job_steps WHERE job_id=:j ORDER BY idx", j=r["id"])
     return rows

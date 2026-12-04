@@ -93,7 +93,23 @@ async def test_export_vics_from_ui(user: User) -> None:
     await user.open("/export/vics")
     await user.should_see("case case123", retries=20)
     user.find("Export").click()
-    await user.should_see("Export complete", retries=60)
+    await user.should_see("Submitted: Export", retries=20)  # fire-and-forget: notice + View job, form stays
+    await user.should_see("View job")
+    async with httpx.AsyncClient() as c:
+        for _ in range(60):
+            j = (await c.get(f"{API}/jobs", params={"limit": 1, "type": "export"})).json()[0]
+            if j["status"] not in ("queued", "running"):
+                break
+            await asyncio.sleep(1)
+    assert j["status"] == "succeeded" and j["result_summary"]["path"].endswith(".json")
+
+
+async def test_job_page_shows_outcome_and_actions(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        j = (await c.get(f"{API}/jobs", params={"limit": 1, "type": "export"})).json()[0]
+    await user.open(f"/jobs/{j['id']}")
+    await user.should_see("Export complete", retries=20)
+    await user.should_see("Open folder")
 
 
 async def test_archive_review_is_browse_only(user: User) -> None:
@@ -116,6 +132,7 @@ async def test_browse_remembers_last_folder(user: User) -> None:
     from frontend.workspace.components import _remember_browse_dir
 
     await user.open("/import")
+    await user.should_see("Browse", retries=20)
     _remember_browse_dir(__import__("os").path.expanduser("~/.rescuebox/spike"))
     user.find("Browse").click()
     await user.should_see("thumbs", retries=20)  # a subfolder of the remembered folder
