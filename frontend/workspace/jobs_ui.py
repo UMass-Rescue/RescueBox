@@ -289,4 +289,4 @@ async def job_page(jid: int) -> None:
                             for label, icon, fn in acts:
                                 ui.button(label, icon=icon, on_click=fn).classes("rb-primary")
             JobProgress(jid, done)
-        ui.link("← All jobs", "/jobs").classes("text-sm")
+        ui.button("All jobs", icon="list", on_click=lambda: ui.navigate.to("/jobs")).props("flat no-caps").classes("-ml-2")
