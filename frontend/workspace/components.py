@@ -391,20 +391,34 @@ class ResultGrid:
                         with ui.row().classes("gap-1"):
                             ui.checkbox(value=sha in self.selected, on_change=lambda e, s=sha: (self.selected.add(s) if e.value else self.selected.discard(s), self.render()))
                             ui.button(icon="visibility", on_click=lambda s=sha: (self.revealed.symmetric_difference_update({s}), self.render())).props("flat dense round size=sm").tooltip("Reveal")
-                            ui.button(icon="info", on_click=lambda s=sha: file_dialog(s, self.case_id)).props("flat dense round size=sm").tooltip("Details")
+                            ui.button(icon="info", on_click=lambda s=sha: file_dialog(s, self.case_id, blur=self.blur and s not in self.revealed)).props("flat dense round size=sm").tooltip("Details")
 
 
-async def file_dialog(sha: str, case_id: int | None = None) -> None:
+async def file_dialog(sha: str, case_id: int | None = None, blur: bool = False) -> None:
+    """File details. blur: match the grid the dialog was opened from (click the picture to reveal it)."""
     f = await api.get(f"/files/{sha}", case_id=case_id)
     with page_dialog() as dlg, ui.card().classes("w-[900px] max-w-[95vw]"):
         with ui.row().classes("w-full no-wrap gap-4"):
-            if f["media_kind"] == "image":
-                ui.image(api.full(sha)).classes("w-1/2 rounded")
+            if f["media_kind"] in ("image", "video"):
+                with ui.column().classes("w-1/2 gap-1"):
+                    with ui.element("div").classes("w-full rounded overflow-hidden cursor-pointer" + (" rb-blur" if blur else "")) as media:
+                        if f["media_kind"] == "image":
+                            ui.image(api.full(sha)).classes("w-full")
+                        else:
+                            ui.video(api.full(sha)).classes("w-full")
+                    hint = ui.label().classes("text-xs rb-muted")
+
+                    def flip(media=media, hint=hint) -> None:
+                        media.classes(toggle="rb-blur")
+                        hint.text = "Blurred — click to reveal" if "rb-blur" in media.classes else "Click to blur again"
+
+                    media.on("click", flip)
+                    hint.text = "Blurred — click to reveal" if blur else "Click to blur"
             elif f["media_kind"] == "text":
                 txt = await api.get(f"/files/{sha}/text")
                 ui.label(txt[:3000]).classes("w-1/2 whitespace-pre-wrap text-sm bg-slate-50 p-2 rounded max-h-[60vh] overflow-auto")
-            elif f["media_kind"] in ("audio", "video"):
-                ui.audio(api.full(sha)).classes("w-1/2") if f["media_kind"] == "audio" else ui.video(api.full(sha)).classes("w-1/2")
+            elif f["media_kind"] == "audio":
+                ui.audio(api.full(sha)).classes("w-1/2")
             file_facts(f)
         ui.button("Close", on_click=dlg.close).props("flat")
     dlg.open()

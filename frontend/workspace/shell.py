@@ -29,7 +29,7 @@ body {{ background: #f8fafc; }}
 .rb-nav a:hover {{ background: rgba(255,255,255,.12); }}
 .rb-nav a.active {{ border-bottom: 2px solid white; border-radius: 0; }}
 .rb-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }}
-.rb-blur img, img.rb-blur {{ filter: blur(14px) grayscale(1); transition: filter .2s; }}
+.rb-blur img, img.rb-blur, .rb-blur video {{ filter: blur(14px) grayscale(1); transition: filter .2s; }}
 .rb-tile {{ position: relative; border-radius: 10px; overflow: hidden; background: #e2e8f0; cursor: pointer; }}
 .rb-tile img {{ width: 100%; height: 150px; object-fit: cover; display: block; }}
 .rb-tile.sel {{ outline: 3px solid {MAROON}; }}
