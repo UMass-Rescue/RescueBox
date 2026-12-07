@@ -155,6 +155,8 @@ class ScopePicker:
 
     def value(self) -> dict | None:
         kind = self.toggle.value
+        if kind not in self.kinds:  # nothing chosen
+            return None
         if kind == "case":
             if not self.case_sel or not self.case_sel.value:
                 return None

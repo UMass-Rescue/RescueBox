@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from nicegui import ui
+from fastapi.responses import RedirectResponse
+from nicegui import background_tasks, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import ResultGrid, ScopePicker, path_input, prep_dialog
@@ -151,12 +152,19 @@ def _field(f: dict):
             def value(self):
                 return [k for k, b in boxes.items() if b.value]
 
+            @value.setter
+            def value(self, keys):
+                for k, b in boxes.items():
+                    b.value = k in (keys or [])
+
         return Multi()
     return ui.input(f["label"])
 
 
 @ui.page("/investigate/{key}")
-async def investigate_tool(key: str, archive: int | None = None, tag: int | None = None) -> None:
+async def investigate_tool(key: str, archive: int | None = None, tag: int | None = None, job: int | None = None) -> None:
+    """?job=N shows that run (its scope, settings, status and results). Every run puts its number in the address, so
+    Back (e.g. from the job page), reload and bookmarks return to it."""
     tool = next(t for t in await api.get("/tools") if t["key"] == key)
     col = await frame("investigate", tool["title"], tool["summary"])
     with col:
@@ -181,6 +189,15 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
 
     def follow(job_id: int, scroll: bool = True, note: str | None = None) -> None:
         """Inline status line for a run of this tool; the matches appear here when it completes."""
+        # replace, not push: Back from here still goes to the previous page, and Back to here shows this run
+        client = ui.context.client
+        js = f"history.replaceState(history.state, '', '/investigate/{key}?job={job_id}')"
+
+        async def set_address() -> None:  # while the page is still being built the browser isn't connected yet
+            await client.connected()
+            client.run_javascript(js)
+
+        background_tasks.create(set_address(), name="investigate-address")
         prog.clear()
         results.clear()
         run_btn.disable()
@@ -229,24 +246,54 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
         else:
             await submit(scope, p)
 
-    preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)
-    await picker.load(preset)
+    def restore_form(j: dict) -> None:
+        for k, v in ((j.get("params") or {}).get("params") or {}).items():
+            if k in fields:
+                fields[k].value = v
 
-    # Coming back to the page: pick up a run of this tool that is still going, or show the last one (≤ 1 h old).
-    last = await api.get("/jobs", type="tool", tool_key=key, limit=1)
-    if last:
-        j = last[0]
+    def when(j: dict) -> str:
+        t = j.get("finished_at") or j.get("created_at")
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(t))).total_seconds()
+        if age < 3600:
+            return f"{max(1, round(age / 60))} min ago"
+        return datetime.fromisoformat(str(t)).astimezone().strftime("%b %d, %H:%M")
+
+    # A specific run (from the address), else a run of this tool that is still going or finished within the hour.
+    j = None
+    if job:
+        try:
+            j = await api.get(f"/jobs/{job}")
+        except api.ApiError:
+            j = None
+        if not j or j["type"] != "tool" or j.get("tool_key") != key:
+            ui.notify(f"Run #{job} is not a {tool['title']} run", type="warning")
+            j = None
+    else:
+        last = await api.get("/jobs", type="tool", tool_key=key, limit=1)
+        if last:
+            c = last[0]
+            recent = c.get("finished_at") and (datetime.now(timezone.utc) - datetime.fromisoformat(str(c["finished_at"]))).total_seconds() < 3600
+            if c["status"] in ("queued", "running") or (c["status"] == "succeeded" and recent):
+                j = c
+
+    preset = {"kind": "archive", "id": archive} if archive else ({"kind": "tag", "id": tag} if tag else None)
+    if j and j.get("scope"):
+        preset = j["scope"]
+    await picker.load(preset)
+    if j:
+        restore_form(j)
         if j["status"] in ("queued", "running"):
             follow(j["id"], scroll=False)
-        elif j["status"] == "succeeded" and j.get("finished_at"):
-            age = datetime.now(timezone.utc) - datetime.fromisoformat(str(j["finished_at"]))
-            if age.total_seconds() < 3600:
-                follow(j["id"], scroll=False, note=f"Your last run ({round(age.total_seconds() / 60)} min ago): {j['title']}")
+        else:
+            follow(j["id"], scroll=False, note=f"Run #{j['id']} ({when(j)}): {j['title']}")
 
 
 @ui.page("/results/{job_id}")
-async def results_page(job_id: int) -> None:
+async def results_page(job_id: int):
+    """Old address for a run's matches: runs now open on their tool page."""
     j = await api.get(f"/jobs/{job_id}")
+    if j.get("type") == "tool" and j.get("tool_key"):
+        return RedirectResponse(f"/investigate/{j['tool_key']}?job={job_id}")
     col = await frame("investigate", j["title"], (j.get("result_summary") or {}).get("message"))
     res = await api.get(f"/jobs/{job_id}/results")
     settings = {s["key"]: s["value"] for s in await api.get("/settings")}

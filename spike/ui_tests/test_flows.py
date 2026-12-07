@@ -39,6 +39,9 @@ async def test_import_preview(user: User) -> None:
 async def test_find_face_shows_preparation_dialog(user: User) -> None:
     await open_case123(user)
     await user.open("/investigate/find_face")
+    await user.should_see("data archive(s)", retries=20)  # the scope picker has loaded
+    # the page may restore the latest Find Face run (with its scope); run on case123 explicitly
+    next(e for e in user.find(kind=ui.select).elements if e.props.get("label") == "Case").value = 1
     await user.should_see("case case123", retries=20)
     user.find(kind=ui.input, content="Photo of the person").type(
         __import__("os").path.expanduser("~/.rescuebox/spike/queries/query_merkel.jpg"))
@@ -73,7 +76,7 @@ async def test_results_grid_tagging(user: User) -> None:
     user.find("Tag selected").click()
     await user.should_see("Tags belong to files, not to a job", retries=10)
     user.find(kind=ui.input, content="…or a new tag").type("UI test tag")
-    user.find("Tag").click()
+    user.find(kind=ui.button, content="Tag").click()  # the dialog's button, not the "Run on" toggle's Tag option
     await user.should_see("tagged 'UI test tag'", retries=20)
     async with httpx.AsyncClient() as c:
         tags = (await c.get(f"{API}/tags")).json()

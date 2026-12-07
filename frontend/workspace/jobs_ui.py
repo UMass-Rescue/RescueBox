@@ -49,7 +49,7 @@ def job_actions(j: dict) -> list[tuple[str, str, Callable[[], Any]]]:
     t = j["type"]
     go = ui.navigate.to
     if t == "tool":
-        return [("Show matches", "grid_view", lambda: go(f"/results/{j['id']}"))] if s.get("n_results") else []
+        return [("Open results", "grid_view", lambda: go(f"/investigate/{j['tool_key']}?job={j['id']}"))]
     if t == "review_prepare" and s.get("session_id"):
         return [("Open review", "rate_review", lambda: go(f"/review/session/{s['session_id']}"))]
     if t == "export" and s.get("path"):
