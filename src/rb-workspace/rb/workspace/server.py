@@ -6,6 +6,7 @@ Run: uvicorn rb.workspace.server:app --port 8010
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -24,6 +25,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 async def lifespan(_app: FastAPI):
     init_schema()
     start_runner()
+    threading.Thread(target=transforms.warm_availability, name="warm-availability", daemon=True).start()
     yield
 
 

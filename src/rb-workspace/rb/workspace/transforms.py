@@ -115,6 +115,31 @@ TRANSFORMS: dict[str, Transform] = {
 }
 
 
+_AVAIL: dict[str, tuple[float, tuple[bool, str]]] = {}
+AVAIL_MAX_AGE_S = 30.0
+
+
+def availability(t: Transform, max_age: float = AVAIL_MAX_AGE_S) -> tuple[bool, str]:
+    """t.available(), cached briefly: the checks import model libraries (seconds on a cold start) and ask Ollama."""
+    import time
+
+    hit = _AVAIL.get(t.key)
+    if hit and time.monotonic() - hit[0] < max_age:
+        return hit[1]
+    res = t.available()
+    _AVAIL[t.key] = (time.monotonic(), res)
+    return res
+
+
+def warm_availability() -> None:
+    """Run every check once at startup (in a thread) so the first Transform page view is fast."""
+    for t in TRANSFORMS.values():
+        try:
+            availability(t, 0)
+        except Exception:  # noqa: BLE001, S112 — the page re-checks on demand
+            continue
+
+
 def _model_tag(model: str) -> str:
     return model.split("/")[-1].replace(":latest", "")
 
@@ -154,7 +179,7 @@ def _units(t: Transform, files: list[dict]) -> float:
 
 def plan(key: str, scope: dict) -> dict:
     t = TRANSFORMS[key]
-    ok, why = t.available()
+    ok, why = availability(t)
     rows = q("SELECT ewma_s, samples FROM feature_stats WHERE feature = :f", f=f"tx:{key}")
     per, measured = (rows[0]["ewma_s"], True) if rows and rows[0]["samples"] else (t.default_s, False)
     groups, total = [], 0.0

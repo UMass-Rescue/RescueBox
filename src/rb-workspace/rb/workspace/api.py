@@ -293,7 +293,7 @@ def tool_plan(key: str, body: dict = Body(...)) -> dict:
 def list_transforms() -> list[dict]:
     out = []
     for t in TRANSFORMS.values():
-        ok, why = t.available()
+        ok, why = transforms_mod.availability(t)
         out.append({"key": t.key, "title": t.title, "summary": t.summary, "kinds": t.kinds, "available": ok, "reason": why, "model": t.model()})
     return out
 
