@@ -119,7 +119,7 @@ def header_widgets() -> None:
                     ui.button("View job", on_click=lambda: ui.navigate.to(f"/jobs/{j['id']}")).props("flat dense no-caps")
                     for label, icon, fn in job_actions(j):
                         ui.button(label, icon=icon, on_click=fn).props("flat dense no-caps color=primary")
-        ui.timer(20, lambda: box.delete() if not box.is_deleted else None, once=True)
+        # stays until closed (or the user leaves the page)
 
     async def poll() -> None:
         if not _live():
@@ -156,16 +156,37 @@ def header_widgets() -> None:
 # ---------------------------------------------------------------------------
 # Building blocks for pages
 # ---------------------------------------------------------------------------
-def submitted_notice(container: ui.element, job_id: int, title: str) -> None:
-    """Fire-and-forget pages: confirm the submission and link to the job; the form stays ready."""
+def submitted_notice(container: ui.element, job_id: int, title: str, on_done: Callable[[dict], Any] | None = None) -> None:
+    """Fire-and-forget pages: confirm the submission and link to the job; the form stays ready.
+
+    The notice removes itself when the job finishes (the completion notification takes over), then calls on_done(job).
+    """
     watch(job_id)
     container.clear()
-    with container, ui.row().classes("w-full items-center gap-3 rb-card px-4 py-3"):
+    with container, ui.row().classes("w-full items-center gap-3 rb-card px-4 py-3") as notice:
         ui.icon("schedule_send").classes("text-2xl text-[#881c1c]")
         with ui.column().classes("gap-0 grow"):
             ui.label(f"Submitted: {title}").classes("font-semibold")
             ui.label("It runs in the background — you can keep working. You'll get a notification when it finishes.").classes("text-sm rb-muted")
         ui.button("View job", icon="open_in_new", on_click=lambda: ui.navigate.to(f"/jobs/{job_id}")).props("outline no-caps")
+
+        async def check() -> None:  # the timer lives inside the notice, so a newer submission's clear() stops it
+            if not _live() or notice.is_deleted:
+                return
+            try:
+                j = await api.get(f"/jobs/{job_id}")
+            except Exception:  # noqa: BLE001 — backend restarting; try again next tick
+                return
+            if j["status"] in ACTIVE:
+                return
+            timer.deactivate()
+            notice.delete()
+            if on_done:
+                r = on_done(j)
+                if hasattr(r, "__await__"):
+                    await r
+
+        timer = ui.timer(2.0, check)
     ui.run_javascript(f"setTimeout(() => {{ const el = getHtmlElement({container.id}); el.style.scrollMarginTop = '72px';"
                       " el.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 50)")
 

@@ -92,7 +92,8 @@ async def transform_tool(key: str) -> None:
     async def submit(again: bool = False):
         r = await api.post("/jobs", {"type": "transform", "transform": key, "scope": picker.value(), "again": again})
         suffix = " (again, as a new archive)" if again else ""
-        submitted_notice(prog, r["job_id"], f"{tx['title']} on {state['plan'].get('scope_label', 'the selection')}{suffix}")
+        submitted_notice(prog, r["job_id"], f"{tx['title']} on {state['plan'].get('scope_label', 'the selection')}{suffix}",
+                         on_done=lambda _j: refresh_plan())  # show the new state ("up to date") and re-enable the buttons
         run_btn.disable()  # this scope is now queued; changing the scope re-plans
         again_btn.disable()
 
