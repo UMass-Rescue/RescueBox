@@ -52,7 +52,10 @@ async def transform_tool(key: str) -> None:
         with card():
             picker = ScopePicker("Run on", hint="Creates or extends one derived archive per source archive. Only files without an output are processed.")
             plan_box = ui.column().classes("w-full gap-1 mt-2")
-            run_btn = ui.button("Run", on_click=lambda: run()).classes("rb-primary mt-2")
+            with ui.row().classes("items-center gap-3 mt-2"):
+                run_btn = ui.button("Run", on_click=lambda: run()).classes("rb-primary")
+                again_btn = ui.button("Run again as a new archive", icon="replay", on_click=lambda: run(again=True)).props("outline no-caps")
+                again_btn.set_visibility(False)
 
     state: dict = {"plan": None}
 
@@ -67,26 +70,49 @@ async def transform_tool(key: str) -> None:
             if not p["groups"]:
                 ui.label("Nothing in this scope that this transform applies to.").classes("text-amber-700")
             for g in p["groups"]:
-                ui.label(f"{g['archive']['label']} → {g['derived_label']}: {g['missing']} file(s) to process" + (f" (≈ {fmt_eta(g['eta_s'])})" if g["missing"] else " — up to date")).classes("text-sm")
+                if g["missing"]:
+                    what = "new archive" if g["new_archive"] else "adds to"
+                    ui.label(f"{g['archive']['label']} → {g['derived_label']} ({what}): {g['missing']} file(s) to process (≈ {fmt_eta(g['eta_s'])})").classes("text-sm")
+                else:
+                    with ui.row().classes("items-center gap-1"):
+                        ui.icon("check_circle").classes("text-green-600")
+                        ui.label(f"{g['archive']['label']} → {g['derived_label']}: up to date").classes("text-sm")
+            if p["groups"] and not p["needs_work"]:
+                ui.label("Every file already has an output. To get a fresh set (models can give different answers, or may have "
+                         "been updated), run again as a new archive — the existing one is kept.").classes("text-sm rb-muted")
             for u in p["unavailable"]:
                 ui.label(u["reason"]).classes("text-sm text-red-700")
-        run_btn.set_enabled(bool(p["needs_work"]) and not p["unavailable"])
+        usable = bool(p["groups"]) and not p["unavailable"]
+        run_btn.set_enabled(bool(p["needs_work"]) and usable)
+        again_btn.set_visibility(usable and not p["needs_work"])
+        again_btn.enable()
 
     picker.on_change = refresh_plan
 
-    async def submit():
-        r = await api.post("/jobs", {"type": "transform", "transform": key, "scope": picker.value()})
-        submitted_notice(prog, r["job_id"], f"{tx['title']} on {state['plan'].get('scope_label', 'the selection')}")
+    async def submit(again: bool = False):
+        r = await api.post("/jobs", {"type": "transform", "transform": key, "scope": picker.value(), "again": again})
+        suffix = " (again, as a new archive)" if again else ""
+        submitted_notice(prog, r["job_id"], f"{tx['title']} on {state['plan'].get('scope_label', 'the selection')}{suffix}")
         run_btn.disable()  # this scope is now queued; changing the scope re-plans
+        again_btn.disable()
 
-    async def run():
+    async def run(again: bool = False):
         p = state["plan"]
         if not p:
             return
-        groups = [{"label": g["derived_label"], "steps": [{"label": tx["title"], "missing": g["missing"], "eta_s": g["eta_s"]}], "ready": []}
-                  for g in p["groups"] if g["missing"]]
+        if again:
+            p = await api.post(f"/transforms/{key}/plan", {"scope": picker.value(), "again": True})
+        todo = [g for g in p["groups"] if g["missing"]]
+        groups = [{"label": ("NEW: " if g["new_archive"] else "ADD TO: ") + g["derived_label"],
+                   "steps": [{"label": tx["title"], "missing": g["missing"], "eta_s": g["eta_s"]}], "ready": []} for g in todo]
+        n_new = sum(1 for g in todo if g["new_archive"])
+        parts = [f"create {n_new} new derived archive(s)" if n_new else "", f"add to {len(todo) - n_new} existing one(s)" if len(todo) > n_new else ""]
+        intro = (f"This will {' and '.join(x for x in parts if x)} for {p['scope_label']}. "
+                 + ("Existing derived archives are kept as they are. " if again else "Only files without an output are processed. ")
+                 + "It runs in the background.")
         prep_dialog({"groups": groups, "total_eta_s": p["total_eta_s"], "rough": p["rough"], "scope_label": p["scope_label"], "unavailable": p["unavailable"]},
-                    f"Create or extend {len(groups)} derived archive(s)", submit, tool_eta_s=0)
+                    tx["title"], lambda: submit(again), tool_eta_s=0,
+                    heading=f"{tx['title']}" + (" — again, as a new archive" if again else ""), intro=intro, group_prefix="", then=False)
 
     await picker.load()
 

@@ -247,17 +247,19 @@ class JobProgress:
 # ---------------------------------------------------------------------------
 # Preparation dialog ("Some preparation will run first")
 # ---------------------------------------------------------------------------
-def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta_s: float = 5.0) -> None:
+def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta_s: float = 5.0,
+                heading: str | None = None, intro: str | None = None, group_prefix: str = "PREPARING", then: bool = True) -> None:
+    """Confirm a composite job. The defaults word it as preparation before a tool; Transform passes its own wording."""
     total = (plan.get("prep_eta_s") or plan.get("total_eta_s") or 0) + tool_eta_s
     with page_dialog() as dlg, ui.card().classes("w-[680px] max-w-[95vw]"):
-        ui.label("Some preparation will run first").classes("text-xl font-bold")
-        ui.label(
+        ui.label(heading or "Some preparation will run first").classes("text-xl font-bold")
+        ui.label(intro or (
             f"{tool_title} needs data that hasn't been computed for every file in {plan.get('scope_label', 'this scope')} yet. "
             "It is computed once, kept, and reused by every later tool, filter and export."
-        ).classes("text-sm rb-muted")
+        )).classes("text-sm rb-muted")
         for g in plan.get("groups", []):
             label = g["archive"]["label"] if "archive" in g else g.get("label")
-            ui.label(f"PREPARING {label.upper()}").classes("text-xs font-bold tracking-wide rb-muted mt-2")
+            ui.label(f"{group_prefix} {label.upper()}".strip()).classes("text-xs font-bold tracking-wide rb-muted mt-2")
             for s in g.get("steps", []):
                 with ui.row().classes("w-full items-center"):
                     ui.icon("schedule").classes("text-[#881c1c]")
@@ -271,9 +273,10 @@ def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta
             ui.label("NOT AVAILABLE").classes("text-xs font-bold tracking-wide text-red-700 mt-2")
             for u in plan["unavailable"]:
                 ui.label(f"{u['label']}: {u['reason']}").classes("text-sm text-red-700")
-        with ui.row().classes("w-full items-center mt-2"):
-            ui.icon("play_arrow").classes("text-slate-500")
-            ui.label(f"Then: {tool_title}").classes("grow")
+        if then:
+            with ui.row().classes("w-full items-center mt-2"):
+                ui.icon("play_arrow").classes("text-slate-500")
+                ui.label(f"Then: {tool_title}").classes("grow")
         if plan.get("rough"):
             ui.label("Estimates are rough until RescueBox has timed these steps on this computer.").classes("text-xs rb-muted")
         with ui.row().classes("w-full justify-end mt-2"):

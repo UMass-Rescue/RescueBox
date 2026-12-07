@@ -148,8 +148,32 @@ def derived_label(parent_label: str, t: Transform) -> str:
     return f"{parent_label} › {t.suffix} ({_model_tag(t.model())})"
 
 
-def _sources(scope: dict, t: Transform) -> list[tuple[dict, list[dict]]]:
-    """(source archive, files needing output) for each archive in scope that has applicable files."""
+def _latest_derived(parent_id: int, t: Transform) -> dict | None:
+    """The newest derived archive of this parent for this transform + model (an incremental run extends it).
+
+    Matching is on all of transform_params, so running with different options gives a separate archive.
+    """
+    return q1(
+        "SELECT id, label FROM archives WHERE parent_archive_id = :p AND transform_key = :k "
+        "AND transform_params = CAST(:tp AS jsonb) ORDER BY id DESC LIMIT 1",
+        p=parent_id, k=t.key, tp=jdump({"model": t.model()}),
+    )
+
+
+def _next_label(parent_label: str, t: Transform) -> str:
+    base = derived_label(parent_label, t)
+    label, n = base, 2
+    while q1("SELECT 1 FROM archives WHERE label = :l", l=label):
+        label = f"{base} #{n}"
+        n += 1
+    return label
+
+
+def _sources(scope: dict, t: Transform, again: bool = False) -> list[tuple[dict, list[dict], dict | None]]:
+    """(source archive, files needing output, derived archive to extend) for each archive in scope with applicable files.
+
+    again=True: every applicable file, into a new derived archive (the existing ones are left as they are).
+    """
     files = scope_files(scope, list(t.kinds))
     out = []
     for a in scope_archives(scope):
@@ -158,14 +182,11 @@ def _sources(scope: dict, t: Transform) -> list[tuple[dict, list[dict]]]:
         afiles = [f for f in files if f["archive_id"] == a["id"]]
         if not afiles:
             continue
-        d = q1(
-            "SELECT id FROM archives WHERE parent_archive_id = :p AND transform_key = :k AND transform_params->>'model' = :m",
-            p=a["id"], k=t.key, m=t.model(),
-        )
+        d = None if again else _latest_derived(a["id"], t)
         if d:
             done = {r["source_sha256"] for r in q("SELECT source_sha256 FROM file_lineage WHERE derived_archive_id = :d", d=d["id"])}
             afiles = [f for f in afiles if f["sha256"] not in done]
-        out.append((a, afiles))
+        out.append((a, afiles, d))
     return out
 
 
@@ -177,18 +198,19 @@ def _units(t: Transform, files: list[dict]) -> float:
     return float(rows[0]["s"])
 
 
-def plan(key: str, scope: dict) -> dict:
+def plan(key: str, scope: dict, again: bool = False) -> dict:
     t = TRANSFORMS[key]
     ok, why = availability(t)
     rows = q("SELECT ewma_s, samples FROM feature_stats WHERE feature = :f", f=f"tx:{key}")
     per, measured = (rows[0]["ewma_s"], True) if rows and rows[0]["samples"] else (t.default_s, False)
     groups, total = [], 0.0
-    for a, todo in _sources(scope, t):
+    for a, todo, d in _sources(scope, t, again):
         eta = _units(t, todo) * per
         total += eta
         groups.append({
             "archive": {"id": a["id"], "label": a["label"]},
-            "derived_label": derived_label(a["label"], t),
+            "derived_label": d["label"] if d else _next_label(a["label"], t),
+            "new_archive": d is None,
             "missing": len(todo),
             "eta_s": round(eta, 1),
         })
@@ -198,23 +220,16 @@ def plan(key: str, scope: dict) -> dict:
         "groups": groups, "total_eta_s": round(total, 1), "rough": not measured,
         "unavailable": [] if ok else [{"feature": key, "label": t.title, "reason": why}],
         "needs_work": any(g["missing"] for g in groups),
+        "again": again,
     }
 
 
-def _ensure_derived(parent: dict, t: Transform) -> int:
+def _ensure_derived(parent: dict, t: Transform, existing: dict | None) -> int:
     model = t.model()
-    d = q1(
-        "SELECT id FROM archives WHERE parent_archive_id = :p AND transform_key = :k AND transform_params->>'model' = :m",
-        p=parent["id"], k=t.key, m=model,
-    )
-    if d:
-        aid = d["id"]
+    if existing:
+        aid = existing["id"]
     else:
-        label = derived_label(parent["label"], t)
-        n = 2
-        while q1("SELECT 1 FROM archives WHERE label = :l", l=label):
-            label = f"{derived_label(parent['label'], t)} #{n}"
-            n += 1
+        label = _next_label(parent["label"], t)
         aid = q1(
             "INSERT INTO archives(label, description, kind, parent_archive_id, transform_key, transform_params, status, device_name) "
             "VALUES (:l, :d, 'derived', :p, :k, CAST(:tp AS jsonb), 'ready', :dev) RETURNING id",
@@ -238,13 +253,17 @@ def run_transform(ctx: JobContext) -> dict:
     if not ok:
         raise RuntimeError(why)
     scope = ctx.scope or {}
-    work = _sources(scope, t)
+    again = bool(ctx.params.get("again"))
+    work = _sources(scope, t, again)
     steps = []
-    for a, todo in work:
-        steps.append((ctx.add_step(f"{t.title}: {a['label']}", total=len(todo), group=derived_label(a["label"], t)), a, todo))
+    for a, todo, d in work:
+        if not todo:
+            continue  # up to date; nothing to extend
+        group = d["label"] if d else _next_label(a["label"], t)
+        steps.append((ctx.add_step(f"{t.title}: {a['label']}", total=len(todo), group=group), a, todo, d))
     made, labels = 0, []
-    for idx, a, todo in steps:
-        did = _ensure_derived(a, t)
+    for idx, a, todo, d in steps:
+        did = _ensure_derived(a, t, d)
         labels.append(q1("SELECT label FROM archives WHERE id=:i", i=did)["label"])  # type: ignore[index]
         ctx.start(idx)
         fails = 0

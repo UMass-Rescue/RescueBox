@@ -300,7 +300,7 @@ def list_transforms() -> list[dict]:
 
 @router.post("/transforms/{key}/plan")
 def transform_plan(key: str, body: dict = Body(...)) -> dict:
-    p = transforms_mod.plan(key, body["scope"])
+    p = transforms_mod.plan(key, body["scope"], again=bool(body.get("again")))
     p["scope_label"] = describe(body["scope"])
     return p
 
@@ -318,8 +318,9 @@ def create_job(body: dict = Body(...)) -> dict:
         key = tool.key
     elif t == "transform":
         tr = TRANSFORMS[body["transform"]]
-        title = f"{tr.title} on {describe(scope)}"
-        params = {"transform": tr.key}
+        again = bool(body.get("again"))
+        title = f"{tr.title} on {describe(scope)}" + (" (again, as a new archive)" if again else "")
+        params = {"transform": tr.key, "again": again}
         key = tr.key
     elif t == "export":
         ex = EXPORTERS[body["exporter"]]
