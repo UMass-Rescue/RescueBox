@@ -267,7 +267,12 @@ async def job_page(jid: int) -> None:
         return
     app.storage.client.setdefault("inline_jobs", []).append(jid)  # the outcome shows here; no toast on this page
     col = await frame("jobs", j["title"], f"Job #{jid} · submitted {str(j['created_at'])[:19].replace('T', ' ')}")
+    # Back = the browser's Back (e.g. to the Investigate run this came from). Opened with nothing in this app to go back
+    # to (new tab, bookmark): the run's results for an Investigate job, else the Jobs list.
+    fallback = f"/investigate/{j['tool_key']}?job={jid}" if j["type"] == "tool" and j.get("tool_key") else "/jobs"
+    back_js = f"if (document.referrer.startsWith(location.origin)) history.back(); else location.href = '{fallback}';"
     with col:
+        ui.button("Back", icon="arrow_back", on_click=lambda: ui.run_javascript(back_js)).props("flat no-caps").classes("-mt-2 -ml-2")
         with ui.element("div").classes("rb-card p-5 w-full"):
             outcome = ui.column().classes("w-full gap-2")
 
