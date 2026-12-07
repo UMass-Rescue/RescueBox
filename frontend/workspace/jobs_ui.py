@@ -283,9 +283,7 @@ async def job_page(jid: int) -> None:
                 with outcome:
                     ok = jj["status"] == "succeeded"
                     ui.label(message(jj)).classes("font-semibold " + ("text-green-800" if ok else "text-red-700"))
-                    # Investigate runs: you usually come here from the results, so Back returns there; the Jobs list
-                    # and notifications keep "Open results"
-                    acts = [] if jj["type"] == "tool" else job_actions(jj)
+                    acts = job_actions(jj)
                     if acts:
                         with ui.row().classes("gap-2"):
                             for label, icon, fn in acts:
