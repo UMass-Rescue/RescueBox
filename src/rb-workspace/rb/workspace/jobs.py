@@ -143,7 +143,7 @@ def _run_one(job: dict) -> None:
     except Canceled:
         x("UPDATE jobs SET status='canceled', finished_at=now() WHERE id=:j", j=job["id"])
         x("UPDATE job_steps SET status='skipped' WHERE job_id=:j AND status IN ('pending','running')", j=job["id"])
-    except Exception as exc:  # noqa: BLE001
+    except (Exception, SystemExit) as exc:  # noqa: BLE001  some libraries sys.exit() on errors (spaCy downloads)
         log.exception("job %s failed", job["id"])
         x(
             "UPDATE jobs SET status='failed', finished_at=now(), error=:e WHERE id=:j",

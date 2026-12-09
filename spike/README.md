@@ -20,6 +20,28 @@ spike/stop_spike.sh
   (essay hashes), `moondream` (Describe Images) and `gemma3:1b` (Summarize).
 * To start over: `spike/reset_spike.sh` (asks first; drops `rescuebox_spike` and deletes `~/.rescuebox/spike`).
 
+## Standalone macOS app (internal sharing)
+
+`spike/mac/build_mac.sh` builds `spike/mac/dist/RescueBox.app` and `RescueBox-spike.dmg` (Apple Silicon, unsigned).
+The app needs no Docker and no terminal. The client and server still run as separate processes, both on the
+user's Mac:
+
+* Opening **RescueBox.app** starts the server process and then opens the UI in its own window. Quitting the
+  window stops the server. If the client is force-quit, the server stops itself.
+* The server runs a bundled PostgreSQL 16 with pgvector 0.6 (the `pgserver` package) only while the app is open.
+* Data lives in `~/.rescuebox/app` (database, thumbnails, derived files, exports), separate from the dev spike's
+  `~/.rescuebox/spike`. Logs are in `~/.rescuebox/app/logs` (`server.log`, `client.log`).
+* Bundled: the plugins' ONNX models (≈ 4 GB). Downloaded on first use (needs internet): Whisper base, BGE-M3
+  and the CLIP processor. Install Ollama and pull the models above for essays, Describe Images and Summarize.
+* Ports 8015 (API) and 8095 (UI), so the app can run alongside the dev spike.
+* **Folder access:** the first time the app reads evidence in Documents, Desktop, Downloads or an external
+  drive, macOS asks "RescueBox would like to access files in…". Click *Allow*. Until someone answers, the
+  job that triggered it waits (it shows as running with no progress).
+* **First launch on another Mac:** the app is unsigned, so macOS blocks a downloaded copy. Open it once with
+  right-click → *Open* → *Open*, or run `xattr -dr com.apple.quarantine /Applications/RescueBox.app`.
+* Build needs `pyinstaller`, `pywebview` and `pgserver==0.1.4` in the `rescuebox` env and the ONNX models in place.
+  To run the same launcher from source: `source spike/env.sh && $RB_PY spike/mac/rescuebox_app.py`.
+
 ## Demo script (≈ 10 minutes with the bundled fixtures)
 
 1. **Cases** → New case `case123`, investigator `mike` → the header chip shows *Case: case123*.
@@ -51,7 +73,7 @@ spike/stop_spike.sh
 | Near-duplicates | in-memory union-find at review time | kNN edges + HNSW (P4) |
 | UFDR | members extracted to the cache at import | streaming + capped LRU cache (P1) |
 | Frontend | separate NiceGUI app (`frontend/workspace`) on :8090 | replaces the current shell (P1) |
-| Packaging | none | P6 |
+| Packaging | unsigned macOS app (`spike/mac`), bundled Postgres via `pgserver` | P6 |
 
 ## Tests
 

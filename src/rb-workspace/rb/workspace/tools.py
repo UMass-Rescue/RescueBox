@@ -90,7 +90,8 @@ def _image_matching(ctx: JobContext, step: int, scope: dict, p: dict) -> list[Ro
         with Image.open(qpath) as im:
             bits, quality = pdq_of(im)
         rows = q(
-            "SELECT sha256, (bits <~> CAST(:b AS bit(256))) AS d, quality FROM fv_pdq WHERE sha256 = ANY(:s)",
+            # bit_count (Postgres 14+) rather than pgvector's <~>, which needs pgvector 0.7+.
+            "SELECT sha256, bit_count(bits # CAST(:b AS bit(256))) AS d, quality FROM fv_pdq WHERE sha256 = ANY(:s)",
             b=bits, s=shas,
         )
         for r in rows:
