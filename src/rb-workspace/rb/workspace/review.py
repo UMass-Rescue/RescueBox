@@ -265,7 +265,7 @@ def session_items(sid: int, status: str = "all", archives: list[int] | None = No
     counts = {"all": 0, "unreviewed": 0, "reviewed": 0}
     for it in items:
         cps = by_sha.get(it["sha"], [])
-        if archives and not any(c["archive_id"] in archives for c in cps):
+        if archives is not None and not any(c["archive_id"] in archives for c in cps):
             continue
         v = verdicts.get(it["sha"])
         st = "reviewed" if v else "unreviewed"

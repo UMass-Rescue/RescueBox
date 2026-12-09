@@ -172,7 +172,8 @@ async def review_session(sid: int, blur: int = 1) -> None:
 
     async def reload():
         nonlocal data
-        arch = ",".join(str(a) for a in state["archives"]) if state["archives"] else None
+        # None = no archive filter; an empty list = every archive unticked (show nothing).
+        arch = None if state["archives"] is None else ",".join(str(a) for a in state["archives"])
         data = await api.get(f"/review/sessions/{sid}", status=state["status"], archives=arch)
         state["cur"] = min(state["cur"], max(0, len(data["items"]) - 1))
         render()
@@ -226,7 +227,10 @@ async def review_session(sid: int, blur: int = 1) -> None:
         grid.clear()
         with grid:
             if not items:
-                ui.label("Nothing to show. Switch to All to see decided files.").classes("rb-muted")
+                if state["archives"] == []:
+                    ui.label("No data archives selected. Tick one under Archives to see its files.").classes("rb-muted")
+                else:
+                    ui.label("Nothing to show. Switch to All to see decided files.").classes("rb-muted")
             for i, it in enumerate(items[start:start + size], start=start):
                 cls = "rb-tile" + (" cur" if i == state["cur"] else "")
                 with ui.element("div").classes(cls).on("click", lambda i=i: select(i)):

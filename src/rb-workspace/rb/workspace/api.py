@@ -436,7 +436,8 @@ def review_session(body: dict = Body(...)) -> dict:
 
 @router.get("/review/sessions/{sid}")
 def review_items(sid: int, status: str = "all", archives: str | None = None) -> dict:
-    arch = [int(a) for a in archives.split(",")] if archives else None
+    # Absent = no archive filter; present but empty = no archives selected.
+    arch = None if archives is None else [int(a) for a in archives.split(",") if a]
     try:
         return review.session_items(sid, status, arch)
     except KeyError as e:
