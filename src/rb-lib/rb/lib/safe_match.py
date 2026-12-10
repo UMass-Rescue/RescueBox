@@ -21,6 +21,7 @@ SAFE_MATCH_URL = os.getenv(
     "RESCUEBOX_SAFE_MATCH_URL", f"http://127.0.0.1:{SAFE_MATCH_PORT}"
 )
 SAFE_MATCH_TIMEOUT = float(os.getenv("RESCUEBOX_SAFE_MATCH_TIMEOUT", "60"))
+MAX_DELIVERIES = 500
 
 RETRYABLE = {"intermediary_unavailable", "remote_unavailable"}
 NOT_RUNNING = (
@@ -100,6 +101,16 @@ class SafeMatchClient:
         if file_name is not None:
             body["file_name"] = file_name
         self._post("/v1/upload", body)
+
+    def deliveries(self, investigator_email: str, sha256s: list[str]) -> dict[str, int]:
+        """How many of these uploads are still pending or failed; the rest arrived."""
+        totals = {"pending": 0, "failed": 0}
+        for start in range(0, len(sha256s), MAX_DELIVERIES):
+            batch = sha256s[start : start + MAX_DELIVERIES]
+            body = {"investigator_email": investigator_email, "sha256s": batch}
+            counts = self._post("/v1/deliveries", body)
+            totals = {state: totals[state] + counts[state] for state in totals}
+        return totals
 
     def query(self, essay: str, top_k: int = 10) -> dict:
         """Metadata of the files whose essays are closest to this one."""

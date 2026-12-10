@@ -101,11 +101,20 @@ class Outbox:
         self._guarded("UPDATE outbox SET queued_at = ?", row, self.clock())
 
     def counts(self) -> dict[str, int]:
-        rows = self.db.execute("SELECT state, count(*) FROM outbox GROUP BY state")
-        return {"pending": 0, "failed": 0, **dict(rows.fetchall())}
+        return self._counts("")
+
+    def counts_for(self, email: str, sha256s: list[str]) -> dict[str, int]:
+        """Counts for one investigator's files; a delivered upload has no row."""
+        marks = ", ".join("?" * len(sha256s))
+        where = f"WHERE investigator_email = ? AND sha256 IN ({marks})"
+        return self._counts(where, email, *sha256s)
 
     def close(self) -> None:
         self.db.close()
+
+    def _counts(self, where: str, *values: str) -> dict[str, int]:
+        sql = f"SELECT state, count(*) FROM outbox {where} GROUP BY state"
+        return {"pending": 0, "failed": 0, **dict(self.db.execute(sql, values))}
 
     def _guarded(self, statement: str, row: Pending, *values: object) -> None:
         key = (row.item["sha256"], row.item["investigator_email"], row.generation)

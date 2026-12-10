@@ -16,7 +16,12 @@ from . import __version__
 from .config import Credentials, CredentialsError, Settings, load_credentials
 from .outbox import Outbox, Worker
 from .remote import Remote, RemoteError
-from .schemas import InvalidRequest, validate_query, validate_upload
+from .schemas import (
+    InvalidRequest,
+    validate_deliveries,
+    validate_query,
+    validate_upload,
+)
 from .stub import STUB_CREDENTIALS, FakeApi
 
 logger = logging.getLogger(__name__)
@@ -120,6 +125,14 @@ async def upload(request: Request) -> dict:
         "essay_version": item["essay_version"],
         "delivery": "queued",
     }
+
+
+@router.post("/v1/deliveries")
+async def deliveries(request: Request) -> dict:
+    """How many of the given uploads are still pending or were refused by UMass."""
+    services = _configured(request)
+    item = await read_json(request, validate_deliveries)
+    return services.outbox.counts_for(item["investigator_email"], item["sha256s"])
 
 
 @router.post("/v1/query")

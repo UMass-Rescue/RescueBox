@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -53,6 +55,18 @@ def test_uploads_send_only_given_fields() -> None:
     assert sent[0].url.path == "/v1/upload"
     assert sent[0].headers["content-type"] == "application/json"
     assert b"file_name" not in sent[0].content
+
+
+def test_deliveries_add_up_batches() -> None:
+    sizes = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sizes.append(len(json.loads(request.content)["sha256s"]))
+        return httpx.Response(200, json={"pending": 2, "failed": 1})
+
+    totals = client(handler).deliveries("x@example.org", ["a" * 64] * 501)
+    assert sizes == [500, 1]
+    assert totals == {"pending": 4, "failed": 2}
 
 
 @pytest.mark.parametrize(

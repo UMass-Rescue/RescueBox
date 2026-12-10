@@ -76,6 +76,18 @@ def test_a_rejected_row_keeps_no_essay_until_uploaded_again() -> None:
     assert outbox.next_due().item == item(version=1)
 
 
+def test_counts_for_covers_only_the_investigators_files() -> None:
+    outbox = Outbox(None)
+    outbox.put(item("a"))
+    outbox.rejected(outbox.next_due(), "invalid_request:essay")
+    outbox.put(item("b"))
+    outbox.put(item("c"))
+    outbox.put(item("b", email="y@e.org"))
+    files = ["a" * 64, "b" * 64, "d" * 64]
+    assert outbox.counts_for("x@e.org", files) == {"pending": 1, "failed": 1}
+    assert outbox.counts_for("z@e.org", files) == {"pending": 0, "failed": 0}
+
+
 def test_pending_rows_survive_reopening(tmp_path: Path) -> None:
     first = Outbox(tmp_path / "outbox.db")
     first.put(item(name="p.jpg"))

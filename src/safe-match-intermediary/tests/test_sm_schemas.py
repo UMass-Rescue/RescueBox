@@ -7,6 +7,7 @@ import pytest
 from safe_match_intermediary.schemas import (
     InvalidRequest,
     allowlist_matches,
+    validate_deliveries,
     validate_query,
     validate_upload,
 )
@@ -82,6 +83,20 @@ def test_query_defaults_limits_and_no_persist() -> None:
     for top_k in (0, 1001, True, 2.0):
         rejects(validate_query, {"essay": "x", "top_k": top_k}, "top_k")
     rejects(validate_query, {"essay": "x", "persist": upload(essay=None)}, "persist")
+
+
+def test_deliveries_normalize_and_limit_the_files() -> None:
+    body = {"investigator_email": "Alice@Example.org", "sha256s": ["AB" * 32]}
+    assert validate_deliveries(body) == {
+        "investigator_email": "alice@example.org",
+        "sha256s": ["ab" * 32],
+    }
+    rejects(validate_deliveries, {**body, "sha256s": [SECRET]}, "sha256")
+    rejects(
+        validate_deliveries, {**body, "investigator_email": 1}, "investigator_email"
+    )
+    for sha256s in ([], ["a" * 64] * 501, "a" * 64):
+        rejects(validate_deliveries, {**body, "sha256s": sha256s}, "sha256s")
 
 
 def test_query_response_is_rebuilt_from_known_fields() -> None:

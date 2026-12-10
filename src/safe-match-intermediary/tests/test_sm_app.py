@@ -181,6 +181,27 @@ def test_sdk_round_trip_in_stub_mode(stub_settings: Settings) -> None:
     assert best["investigators"][0]["file_name"] == "IMG_0001.jpg"
 
 
+def test_deliveries_follow_an_upload_until_umass_accepts_it(
+    live_settings: Settings,
+) -> None:
+    api, reachable = FakeApi(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/upload" and not reachable:
+            return httpx.Response(503)
+        return api(request)
+
+    with serve(live_settings, httpx.MockTransport(handler)) as client:
+        sdk = SafeMatchClient(http=client)
+        sdk.upload(**UPLOAD)
+        files = [UPLOAD["sha256"].upper()]
+        waiting = sdk.deliveries("X@example.org", files)
+        reachable.append(True)
+        wait_until(lambda: sdk.deliveries("x@example.org", files)["pending"] == 0, 5)
+    assert waiting == {"pending": 1, "failed": 0}
+    assert UPLOAD["sha256"] in api.essays
+
+
 def test_sdk_warnings_match_the_server_states(
     stub_settings: Settings, tmp_path: Path
 ) -> None:

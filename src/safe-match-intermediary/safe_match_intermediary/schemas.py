@@ -15,6 +15,7 @@ MAX_VERSION = 2**53 - 1
 MAX_ESSAY_CHARS = 1000
 MAX_TOP_K = 1000
 DEFAULT_TOP_K = 10
+MAX_DELIVERIES = 500
 UPLOAD_FIELDS = {"sha256", "investigator_email", "essay_version", "file_name", "essay"}
 UPLOAD_REQUIRED = UPLOAD_FIELDS - {"file_name"}
 INVESTIGATOR_FIELDS = ("email", "file_name", "first_submitted_at", "last_submitted_at")
@@ -50,26 +51,34 @@ def _essay(value: object) -> str:
     return essay
 
 
-def _metadata(body: dict) -> dict:
-    sha256, email = body["sha256"], body["investigator_email"]
-    version = body["essay_version"]
-    if not isinstance(sha256, str) or not SHA256.fullmatch(sha256):
+def _sha256(value: object) -> str:
+    if not isinstance(value, str) or not SHA256.fullmatch(value):
         raise _invalid("sha256", "sha256 must be 64 hexadecimal characters.")
+    return value.lower()
+
+
+def _email(value: object) -> str:
     if (
-        not isinstance(email, str)
-        or len(email) > MAX_EMAIL
-        or not EMAIL.fullmatch(email)
+        not isinstance(value, str)
+        or len(value) > MAX_EMAIL
+        or not EMAIL.fullmatch(value)
     ):
         raise _invalid(
             "investigator_email",
             f"investigator_email must be an email address of at most {MAX_EMAIL} "
             "characters.",
         )
+    return value.lower()
+
+
+def _metadata(body: dict) -> dict:
+    sha256, email = _sha256(body["sha256"]), _email(body["investigator_email"])
+    version = body["essay_version"]
     if type(version) is not int or not 1 <= version <= MAX_VERSION:
         raise _invalid("essay_version", "essay_version must be a positive integer.")
     return {
-        "sha256": sha256.lower(),
-        "investigator_email": email.lower(),
+        "sha256": sha256,
+        "investigator_email": email,
         "essay_version": version,
     }
 
@@ -105,6 +114,19 @@ def validate_query(body: object) -> dict:
     if type(top_k) is not int or not 1 <= top_k <= MAX_TOP_K:
         raise _invalid("top_k", f"top_k must be an integer from 1 to {MAX_TOP_K}.")
     return {"essay": _essay(fields["essay"]), "top_k": top_k}
+
+
+def validate_deliveries(body: object) -> dict:
+    """Return the investigator and the files whose delivery is asked about."""
+    names = {"investigator_email", "sha256s"}
+    fields = _check_fields(body, names, names)
+    sha256s = fields["sha256s"]
+    if not isinstance(sha256s, list) or not 1 <= len(sha256s) <= MAX_DELIVERIES:
+        raise _invalid("sha256s", f"sha256s must list 1 to {MAX_DELIVERIES} hashes.")
+    return {
+        "investigator_email": _email(fields["investigator_email"]),
+        "sha256s": [_sha256(value) for value in sha256s],
+    }
 
 
 def allowlist_matches(payload: dict) -> dict:
