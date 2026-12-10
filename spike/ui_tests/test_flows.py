@@ -1,12 +1,13 @@
 """Simulated-user smoke tests for the spike UI (needs the spike backend on :8010 with case123 imported)."""
 import asyncio
+import os
 
 import httpx
 import pytest
 from nicegui import ui
 from nicegui.testing import User
 
-API = "http://127.0.0.1:8010/api/workspace"
+API = os.environ.get("RB_WORKSPACE_API", "http://127.0.0.1:8010/api/workspace")  # the same backend the UI under test uses
 
 
 async def open_case123(user: User) -> None:
@@ -123,6 +124,41 @@ async def test_archive_review_is_browse_only(user: User) -> None:
     await user.open(f"/review/session/{r.json()['session_id']}")
     await user.should_see("browse + tag only", retries=20)
     await user.should_not_see("VERDICT")
+
+
+async def test_archives_page_lists_every_archive(user: User) -> None:
+    archives = (await asyncio.to_thread(lambda: httpx.get(f"{API}/archives"))).json()
+    tops = [a for a in archives if a["parent_archive_id"] is None]
+    await user.open("/archives")
+    await user.should_see("not in any case", retries=20)  # the summary line
+    for a in tops:
+        await user.should_see(a["label"])
+    for t in tops:  # transformations start folded under their archive
+        below = [a for a in archives if a["parent_archive_id"] == t["id"]]
+        if below:
+            await user.should_not_see(below[0]["label"])
+            user.find(marker=f"transformations-{t['id']}").click()
+            await user.should_see(below[0]["label"], retries=20)
+            break
+    in_case = [a for a in tops if a["case_refs"]]
+    if in_case:
+        await user.should_see(in_case[0]["case_refs"][0]["case_number"])  # its case, as a link
+        user.find(kind=ui.switch, content="Not in any case").click()
+        await user.should_not_see(in_case[0]["label"], retries=20)
+
+
+async def test_review_browse_opens_an_archive_directly(user: User) -> None:
+    archives = (await asyncio.to_thread(lambda: httpx.get(f"{API}/archives"))).json()
+    original = next(a for a in archives if a["kind"] != "derived")
+    described = next((a for a in archives if a["transform_key"] == "describe_images"), None)
+    async with httpx.AsyncClient() as c:
+        r = (await c.post(f"{API}/archives/{original['id']}/review", json={"mode": "image"})).json()
+        assert r["mode"] == "image" and not r["vias"]
+        if described:  # a transformation is read as text, starting on its kind of text
+            d = (await c.post(f"{API}/archives/{described['id']}/review", json={"mode": "image"})).json()
+            assert d["mode"] == "text" and d["vias"] == ["Description"]
+    await user.open(f"/review/session/{r['session_id']}")
+    await user.should_see("browse + tag only", retries=20)
 
 
 async def test_import_browse_opens_folder_picker(user: User) -> None:

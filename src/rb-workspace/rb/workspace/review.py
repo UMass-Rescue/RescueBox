@@ -360,6 +360,21 @@ def create_session(scope: dict, filters: list[dict], stack: bool, mode: str = "i
     return row["id"]  # type: ignore[index]
 
 
+def session_for_archive(aid: int, mode: str = "image") -> dict:
+    """A browse-and-tag review of one data archive, opened straight from its ⋮ menu (Configure in it changes the settings).
+
+    A transformation is read in text mode, starting on its kind of text. An original archive opens in the given mode (the
+    one last used on the Review page); in text mode its files without text are listed too, so the whole archive shows.
+    """
+    a = q1("SELECT id, kind, transform_key FROM archives WHERE id = :a AND status <> 'deleting'", a=aid)
+    if not a:
+        raise KeyError(f"data archive {aid}")
+    via = texts.VIA.get(a["transform_key"] or "") if a["kind"] == "derived" else None
+    mode = "text" if via else (mode if mode in MODES else "image")
+    sid = create_session({"kind": "archive", "id": aid}, [], True, mode, include_textless=mode == "text" and not via)
+    return {"session_id": sid, "vias": [via] if via else None, "mode": mode, "browse_only": True}
+
+
 def transform_archives(job: dict) -> list[int]:
     """The derived archives a Transform run created or extended that still exist (none once they are deleted)."""
     s = job.get("result_summary") or {}

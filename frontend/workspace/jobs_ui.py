@@ -78,17 +78,22 @@ def job_actions(j: dict) -> list[tuple[str, str, Callable[[], Any]]]:
     return []
 
 
-async def review_transform(j: dict) -> None:
-    """Open a text review of what a Transform run generated, showing the new kind of text first."""
+def open_review(r: dict) -> None:
+    """Go to a review session the backend just created; r["vias"]: the kinds of text to show first ("Text from")."""
     from urllib.parse import urlencode  # noqa: PLC0415
 
+    q = f"?{urlencode({'vias': ','.join(r['vias'])})}" if r.get("vias") else ""
+    ui.navigate.to(f"/review/session/{r['session_id']}{q}")
+
+
+async def review_transform(j: dict) -> None:
+    """Open a text review of what a Transform run generated, showing the new kind of text first."""
     try:
         r = await api.post(f"/jobs/{j['id']}/review", {"case_id": active_case_id()})
     except api.ApiError as e:
         ui.notify(e.detail, type="warning")
         return
-    q = f"?{urlencode({'vias': ','.join(r['vias'])})}" if r.get("vias") else ""
-    ui.navigate.to(f"/review/session/{r['session_id']}{q}")
+    open_review(r)
 
 
 def message(j: dict) -> str:

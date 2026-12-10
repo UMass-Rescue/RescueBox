@@ -38,14 +38,15 @@ def _cards(items: list[dict], base: str, icons: dict, suffix: str = "") -> None:
 # Transform
 # ---------------------------------------------------------------------------
 @ui.page("/transform")
-async def transform_page() -> None:
+async def transform_page(archive: int | None = None) -> None:
     col = await frame("transform", "Transform", "Turn data archives into derived data archives that can be searched, reviewed, tagged and exported.")
     with col:
-        _cards(await api.get("/transforms"), "/transform", TX_ICONS)
+        _cards(await api.get("/transforms"), "/transform", TX_ICONS, f"?archive={archive}" if archive else "")
 
 
 @ui.page("/transform/{key}")
-async def transform_tool(key: str) -> None:
+async def transform_tool(key: str, archive: int | None = None) -> None:
+    """archive: run on that data archive (from its ⋮ menu)."""
     tx = next(t for t in await api.get("/transforms") if t["key"] == key)
     col = await frame("transform", tx["title"], tx["summary"])
     with col:
@@ -116,7 +117,7 @@ async def transform_tool(key: str) -> None:
                     tx["title"], lambda: submit(again), tool_eta_s=0,
                     heading=f"{tx['title']}" + (" — again, as a new archive" if again else ""), intro=intro, group_prefix="", then=False)
 
-    await picker.load()
+    await picker.load({"kind": "archive", "id": archive} if archive else None)
 
 
 # ---------------------------------------------------------------------------

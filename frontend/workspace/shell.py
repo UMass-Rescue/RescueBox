@@ -12,6 +12,7 @@ MAROON = "#881c1c"
 
 NAV = [
     ("Cases", "/cases"),
+    ("Archives", "/archives"),
     ("Import", "/import"),
     ("Transform", "/transform"),
     ("Investigate", "/investigate"),

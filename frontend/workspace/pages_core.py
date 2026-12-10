@@ -4,20 +4,21 @@ from __future__ import annotations
 
 
 
-from nicegui import ui
+from nicegui import app, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress, confirm_typed, path_input
-from frontend.workspace.jobs_ui import job_actions, submitted_notice, watch
+from frontend.workspace.jobs_ui import job_actions, open_review, submitted_notice, watch
 from frontend.workspace.shell import active_case_id, card, fmt_bytes, fmt_eta, frame, page_dialog, set_active_case
 
-SECTIONS = [
-    ("Cases", "/cases", "folder_shared", "Optional groupings of data archives."),
-    ("Import", "/import", "move_to_inbox", "Turn a folder or UFDR into a labeled data archive."),
-    ("Transform", "/transform", "auto_fix_high", "Derive new archives: transcripts, descriptions, document text."),
-    ("Investigate", "/investigate", "search", "Targeted tools on a case, a data archive or a tag."),
-    ("Review", "/review", "fact_check", "Work through files with exposure controls and verdicts."),
-    ("Export", "/export", "ios_share", "Hand results to other tools and agencies."),
+SECTIONS = [  # (name, href, icon, description, is a numbered workflow step)
+    ("Cases", "/cases", "folder_shared", "Optional groupings of data archives.", True),
+    ("Archives", "/archives", "inventory_2", "Every data archive, in a case or not: rename, add to a case, delete.", False),
+    ("Import", "/import", "move_to_inbox", "Turn a folder or UFDR into a labeled data archive.", True),
+    ("Transform", "/transform", "auto_fix_high", "Derive new archives: transcripts, descriptions, document text.", True),
+    ("Investigate", "/investigate", "search", "Targeted tools on a case, a data archive or a tag.", True),
+    ("Review", "/review", "fact_check", "Work through files with exposure controls and verdicts.", True),
+    ("Export", "/export", "ios_share", "Hand results to other tools and agencies.", True),
 ]
 
 
@@ -27,9 +28,12 @@ async def home() -> None:
     cases = await api.get("/cases")
     archives = await api.get("/archives")
     jobs = await api.get("/jobs", limit=5)
+    originals = [a for a in archives if a["kind"] != "derived"]
+    loose = sum(1 for a in originals if not a.get("case_refs"))
     counts = {
         "Cases": f"{len(cases)} case(s)",
-        "Import": f"{len([a for a in archives if a['kind'] != 'derived'])} data archive(s)",
+        "Archives": f"{len(originals)} data archive(s)" + (f" · {loose} not in any case" if loose else ""),
+        "Import": "Folder or UFDR",
         "Transform": f"{len([a for a in archives if a['kind'] == 'derived'])} derived archive(s)",
         "Investigate": "6 tools",
         "Review": f"{sum(c['n_reviewed'] for c in cases)} verdict(s)",
@@ -37,11 +41,13 @@ async def home() -> None:
     }
     with col:
         with ui.element("div").classes("w-full grid gap-4").style("grid-template-columns: repeat(auto-fill, minmax(300px,1fr))"):
-            for i, (name, href, icon, desc) in enumerate(SECTIONS, 1):
+            step = 0
+            for name, href, icon, desc, is_step in SECTIONS:
+                step += is_step
                 with ui.element("div").classes("rb-card p-5 cursor-pointer hover:shadow-md").on("click", lambda h=href: ui.navigate.to(h)):
                     with ui.row().classes("items-center gap-3"):
                         ui.icon(icon).classes("text-3xl text-[#881c1c]")
-                        ui.label(f"{i}. {name}").classes("text-xl font-bold")
+                        ui.label(f"{step}. {name}" if is_step else name).classes("text-xl font-bold")
                     ui.label(desc).classes("rb-muted")
                     ui.label(counts[name]).classes("text-sm font-semibold mt-2")
         if jobs:
@@ -55,8 +61,12 @@ async def home() -> None:
 # ---------------------------------------------------------------------------
 # Cases
 # ---------------------------------------------------------------------------
-def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool = False) -> None:
+def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool = False, show_cases: bool = False,
+                 extra=None) -> None:
+    """One data archive. case: the case page it is shown on (adds Detach); show_cases: list the cases it is in;
+    extra: draws more inside the card, under its details (the Archives page's transformations toggle)."""
     kind = {"folder": "Folder", "ufdr": "UFDR", "derived": "Derived"}.get(a["kind"], a["kind"])
+    original = a["kind"] != "derived"  # transformations follow their parent into and out of cases
     with ui.element("div").classes("rb-card p-4 " + ("ml-8 bg-slate-50" if nested else "w-full")).style(
             "width: calc(100% - 2rem)" if nested else ""):
         with ui.row().classes("w-full items-center"):
@@ -76,10 +86,24 @@ def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool
                 kinds = ", ".join(f"{v} {k}" for k, v in sorted((a.get("by_kind") or {}).items(), key=lambda kv: -kv[1]))
                 if kinds:
                     ui.label(kinds).classes("text-xs rb-muted")
+                if show_cases and original:
+                    with ui.row().classes("items-center gap-1 mt-1"):
+                        if a.get("case_refs"):
+                            ui.label("In").classes("text-xs rb-muted")
+                            for c in a["case_refs"]:
+                                ui.link(c["case_number"], f"/cases/{c['id']}").classes("rb-chip no-underline")
+                        else:
+                            ui.label("Not in any case").classes("text-xs font-semibold text-amber-800")
+                if extra:
+                    extra()
             with ui.button(icon="more_vert").props("flat round"):
                 with ui.menu():
                     ui.menu_item("Investigate…", lambda: ui.navigate.to(f"/investigate?archive={a['id']}"))
-                    ui.menu_item("Review (browse)…", lambda: ui.navigate.to(f"/review?archive={a['id']}"))
+                    ui.menu_item("Transform…", lambda: ui.navigate.to(f"/transform?archive={a['id']}"))
+                    ui.menu_item("Review (browse)", lambda: review_archive(a))
+                    ui.separator()
+                    if original:
+                        ui.menu_item("Add to another case…" if case else "Add to case…", lambda: add_to_case_dialog(a, on_change))
                     ui.menu_item("Rename…", lambda: rename_dialog(a, on_change))
                     if case and not nested:
                         async def detach():
@@ -90,6 +114,52 @@ def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool
                         ui.menu_item("Detach from case", detach)
                     ui.separator()
                     ui.menu_item("Delete permanently…", lambda: delete_archive_dialog(a, on_change))
+
+
+async def review_archive(a: dict) -> None:
+    """Review (browse): straight into a browse-and-tag review of the archive; its Configure button changes the settings."""
+    try:
+        r = await api.post(f"/archives/{a['id']}/review", {"mode": app.storage.user.get("review_mode", "image")})
+    except api.ApiError as e:
+        ui.notify(e.detail, type="warning")
+        return
+    open_review(r)
+
+
+async def add_to_case_dialog(a: dict, on_change=None) -> None:
+    cases = await api.get("/cases")
+    have = {c["id"] for c in a.get("case_refs") or []}
+    options = [c for c in cases if c["id"] not in have]
+    with page_dialog() as dlg, ui.card().classes("w-[480px]"):
+        ui.label(f"Add '{a['label']}' to a case").classes("text-lg font-bold")
+        ui.label("Its transformations come along. Verdicts belong to each case, so its files are unreviewed in a case "
+                 "that had none of them.").classes("text-sm rb-muted")
+        checks = {c["id"]: ui.checkbox(c["case_number"]) for c in options}
+        if not cases:
+            ui.label("No cases yet.").classes("rb-muted")
+        elif not options:
+            ui.label("It is already in every case.").classes("rb-muted")
+
+        async def go():
+            chosen = [cid for cid, cb in checks.items() if cb.value]
+            if not chosen:
+                ui.notify("Tick a case", type="warning")
+                return
+            for cid in chosen:
+                await api.put(f"/cases/{cid}/archives/{a['id']}")
+            dlg.close()
+            names = ", ".join(c["case_number"] for c in options if c["id"] in chosen)
+            ui.notify(f"Added '{a['label']}' to {names}", type="positive")
+            if on_change:
+                await on_change()
+
+        with ui.row().classes("w-full items-center"):
+            ui.button("New case with it…", icon="add", on_click=lambda: ui.navigate.to(f"/cases?new=1&archive={a['id']}")).props("flat no-caps")
+            ui.space()
+            ui.button("Cancel", on_click=dlg.close).props("flat")
+            if options:
+                ui.button("Add", on_click=go).classes("rb-primary")
+    dlg.open()
 
 
 def rename_dialog(a: dict, on_change) -> None:
@@ -137,6 +207,9 @@ async def delete_archive_dialog(a: dict, on_change=None) -> None:
         if p["n_shared"]:
             lines.append(f"{p['n_shared']:,} file(s) that other archives also hold are kept, with their hashes and verdicts.")
         note = f"Your source {'UFDR' if arch['kind'] == 'ufdr' else 'folder'} {arch['source_path']} is not touched."
+    if p.get("cases"):
+        n = len(p["cases"])
+        lines.append(f"It is removed from {'case' if n == 1 else f'the {n} cases'} **{', '.join(p['cases'])}**.")
 
     async def go():
         r = await api.delete(f"/archives/{a['id']}", confirm_label=arch["label"])
@@ -152,7 +225,8 @@ async def delete_archive_dialog(a: dict, on_change=None) -> None:
 
 
 @ui.page("/cases")
-async def cases_page(new: int = 0) -> None:
+async def cases_page(new: int = 0, archive: int | None = None) -> None:
+    """new=1 opens the New case dialog; archive: tick that data archive in it (from an archive's Add to case)."""
     col = await frame("cases", "Cases", "Optional groupings of data archives.")
     with col:
         with ui.row().classes("w-full"):
@@ -187,7 +261,7 @@ async def cases_page(new: int = 0) -> None:
             if archives:
                 ui.label("Attach existing data archives").classes("font-semibold mt-2")
                 for a in archives:
-                    checks[a["id"]] = ui.checkbox(f"{a['label']} ({a['n_files']} files)")
+                    checks[a["id"]] = ui.checkbox(f"{a['label']} ({a['n_files']} files)", value=a["id"] == archive)
 
             async def create():
                 try:
@@ -284,6 +358,98 @@ async def case_page(cid: int) -> None:
              "Data archives are kept unless you tick the box below."],
             c["case_number"], "Delete case", go, extra=extra,
         )
+
+    await load()
+
+
+# ---------------------------------------------------------------------------
+# Archives
+# ---------------------------------------------------------------------------
+def _archive_text(a: dict) -> str:
+    """What the Archives page's search looks in."""
+    return " ".join(str(a.get(k) or "") for k in ("label", "device_name", "source_path", "cases")).lower()
+
+
+@ui.page("/archives")
+async def archives_page(loose: int = 0) -> None:
+    """Every data archive, in a case or not; its transformations folded under it. loose=1: not in any case."""
+    col = await frame("archives", "Data archives",
+                      "Every data archive, whether or not it is in a case. Transformations are listed under the archive they were made from.")
+    state: dict = {
+        "q": "", "loose": bool(loose), "archives": [],
+        "open": set(app.storage.user.get("archives_open", [])),  # archives whose transformations the user unfolded
+    }
+    with col:
+        with ui.row().classes("w-full items-center gap-4"):
+            ui.input(placeholder="Search label, device, source folder or case", on_change=lambda e: search(e.value)).props(
+                "outlined dense clearable debounce=250").classes("w-96")
+            ui.switch("Not in any case", value=state["loose"], on_change=lambda e: (state.__setitem__("loose", e.value), draw()))
+            ui.space()
+            ui.button("Import", icon="move_to_inbox", on_click=lambda: ui.navigate.to("/import")).props("outline")
+        summary = ui.label().classes("text-sm rb-muted")
+        box = ui.column().classes("w-full gap-2")
+
+    def tree() -> tuple[list[dict], dict[int, list[dict]]]:
+        """The top-level archives, and for each its transformations (and theirs, e.g. a summary of document text), in order."""
+        arcs = state["archives"]
+        ids = {a["id"] for a in arcs}
+        tops = [a for a in arcs if a["parent_archive_id"] is None or a["parent_archive_id"] not in ids]
+        kids: dict[int, list[dict]] = {}
+        for a in arcs:
+            if a["parent_archive_id"] in ids:
+                kids.setdefault(a["parent_archive_id"], []).append(a)
+
+        def below(a: dict) -> list[dict]:
+            return [d for k in kids.get(a["id"], []) for d in (k, *below(k))]
+
+        return tops, {t["id"]: below(t) for t in tops}
+
+    def search(v: str | None) -> None:
+        state["q"] = (v or "").strip().lower()
+        draw()
+
+    def toggle(aid: int) -> None:
+        state["open"] ^= {aid}
+        app.storage.user["archives_open"] = sorted(state["open"])
+        draw()
+
+    async def load() -> None:
+        state["archives"] = await api.get("/archives")
+        draw()
+
+    def draw() -> None:
+        tops, subs = tree()
+        n_loose = sum(1 for a in tops if a["kind"] != "derived" and not a.get("case_refs"))
+        summary.text = (f"{len(tops)} data archive(s) · {len(state['archives']) - len(tops)} transformation(s) · "
+                        f"{n_loose} not in any case")
+        q = state["q"]
+        shown = [t for t in tops
+                 if not (state["loose"] and t.get("case_refs"))
+                 and (not q or any(q in _archive_text(a) for a in [t, *subs[t["id"]]]))]
+        box.clear()
+        with box:
+            if not tops:
+                ui.label("No data archives yet. Import a folder or UFDR to create one.").classes("rb-muted text-lg")
+            elif not shown:
+                ui.label("Every data archive is in a case." if state["loose"] and not q else "No data archives match.").classes("rb-muted")
+            for t in shown:
+                below = subs[t["id"]]
+                n = len(below)
+                if t["id"] in state["open"]:
+                    listed, label = below, f"{n} transformation{'' if n == 1 else 's'}"
+                elif q and q not in _archive_text(t):  # found through its transformations: show just those
+                    listed = [d for d in below if q in _archive_text(d)]
+                    label = f"{len(listed)} of {n} transformation{'' if n == 1 else 's'}"
+                else:  # folded (a search that matches the archive itself keeps it folded)
+                    listed, label = [], f"{n} transformation{'' if n == 1 else 's'}"
+
+                def fold_toggle(t=t, label=label, unfolded=t["id"] in state["open"]) -> None:
+                    ui.button(label, icon="expand_more" if unfolded else "chevron_right", on_click=lambda: toggle(t["id"])).props(
+                        "flat dense no-caps color=primary").classes("mt-1 -ml-1").style("font-size: 13px").mark(f"transformations-{t['id']}")
+
+                archive_card(t, None, load, show_cases=True, extra=fold_toggle if below else None)
+                for d in listed:
+                    archive_card(d, None, load, nested=True)
 
     await load()
 

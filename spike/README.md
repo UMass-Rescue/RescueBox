@@ -49,6 +49,12 @@ user's Mac:
    then UFDR `src-tauri/demo/ufdr-mount/inputs/test.ufdr` as `Pixel 7 seized phone`. Each shows *Submitted* with **View job** (step
    progress lives on the job page) and the header shows *N jobs running*; a notification with *Open case* appears on
    whatever page you are on when it finishes. The UFDR job reports the device name and "report MD5s verified".
+   **Archives** lists every data archive, in a case or not, with its cases as links and its transformations folded
+   under it (*7 transformations ▸*; a search that only matches transformations shows just those, e.g. *2 of 7*).
+   Search, or switch on *Not in any case*.
+   Its ⋮ menu runs Investigate, Transform or Review (browse) on it, adds it to a case (or a new case), renames it or
+   deletes it. *Review (browse)* opens the review straight away (a transformation in Text mode on its kind of text, an
+   original archive in the mode last used); *Configure* there changes it.
 3. **Transform** → Describe Images and Transcribe Audio on case123 → derived archives appear nested under
    their parents on the case page. Re-running processes 0 files. When a run finishes, **Review** (in the
    notification or on the job page) opens a text review of the new archive(s): case123 narrowed to them, starting
@@ -69,7 +75,7 @@ user's Mac:
    documents and recordings show as icons and open in the same reader.
 6. **Export** → VICS JSON for case123, Reviewed files report, CASE JSON-LD (validates with `case_validate`),
    Semantic hash metadata, Derived archive files → *Submitted*, then the notification's *Open folder*.
-7. **Delete** → on the case page, ⋮ → *Delete permanently…* on a transformation (type its label);
+7. **Delete** → on the case page or the Archives page, ⋮ → *Delete permanently…* on a transformation (type its label);
    the source evidence is never touched (only `~/.rescuebox/spike` content is removed).
 
 ## Deliberate shortcuts (vs. the issues)

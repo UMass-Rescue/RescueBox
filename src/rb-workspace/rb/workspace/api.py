@@ -126,7 +126,9 @@ def list_archives(case_id: int | None = None) -> list[dict]:
     sql = (
         "SELECT a.*, (SELECT count(*) FROM archive_files af WHERE af.archive_id=a.id) AS n_files, "
         "(SELECT coalesce(sum(af.size),0) FROM archive_files af WHERE af.archive_id=a.id) AS bytes, "
-        "(SELECT string_agg(c.case_number, ', ') FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS cases "
+        "(SELECT string_agg(c.case_number, ', ') FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS cases, "
+        "(SELECT coalesce(json_agg(json_build_object('id', c.id, 'case_number', c.case_number) ORDER BY c.case_number), CAST('[]' AS json)) "
+        " FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS case_refs "
         "FROM archives a WHERE a.status <> 'deleting'"
     )
     if case_id:
@@ -144,10 +146,21 @@ def list_archives(case_id: int | None = None) -> list[dict]:
 @router.patch("/archives/{aid}")
 def rename_archive(aid: int, body: dict = Body(...)) -> dict:
     label = (body.get("label") or "").strip()
+    if not label:
+        raise HTTPException(422, "A data archive needs a label")
     if q1("SELECT 1 FROM archives WHERE label=:l AND id<>:a", l=label, a=aid):
         raise HTTPException(409, f"A data archive named '{label}' already exists")
     x("UPDATE archives SET label=:l, description=coalesce(:d, description) WHERE id=:a", l=label, d=body.get("description"), a=aid)
     return {"ok": True}
+
+
+@router.post("/archives/{aid}/review")
+def review_archive(aid: int, body: dict = Body(default={})) -> dict:
+    """Start a browse-and-tag review of one data archive (its ⋮ menu). body.mode: the mode last used on the Review page."""
+    try:
+        return review.session_for_archive(aid, body.get("mode") or "image")
+    except KeyError as e:
+        raise _err(e) from e
 
 
 @router.get("/archives/{aid}/deletion-preview")

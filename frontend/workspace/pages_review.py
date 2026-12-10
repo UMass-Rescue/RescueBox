@@ -287,15 +287,20 @@ async def review_config(archive: int | None = None, tag: int | None = None, mode
 
 
 @ui.page("/review/session/{sid}")
-async def review_session(sid: int, blur: int = 1, blur_text: int | None = None, vias: str | None = None) -> None:
-    """vias: kinds of text to show first ("Text from"), e.g. "Description" when opened right after Describe Images."""
+async def review_session(sid: int, blur: int | None = None, blur_text: int | None = None, vias: str | None = None) -> None:
+    """vias: kinds of text to show first ("Text from"), e.g. "Description" when opened right after Describe Images.
+    blur / blur_text: as set in Configure; when opened straight from a link, the Settings defaults."""
     data = await api.get(f"/review/sessions/{sid}")
     sess = data["session"]
     mode = sess.get("mode") or "image"
     text_mode = mode == "text"
     browse_only = sess["browse_only"]
-    if blur_text is None:
-        blur_text = int(bool({s["key"]: s["value"] for s in await api.get("/settings")}.get("blur_text_default", False)))
+    if blur is None or blur_text is None:
+        defaults = {s["key"]: s["value"] for s in await api.get("/settings")}
+        if blur is None:
+            blur = int(bool(defaults.get("blur_default", True)))
+        if blur_text is None:
+            blur_text = int(bool(defaults.get("blur_text_default", False)))
     col = await frame("review", None)
     col.classes(remove="max-w-7xl", add="max-w-[1680px]")
     state = {
