@@ -27,7 +27,7 @@ Hashes a folder of images and stores the results in the shared archive database.
 - **MD5** (default on): fast exact matching.
 - **PDQ** (default on): perceptual hash that enables deduplication.
 - **Semantic hash** (default on): moderately fast to slow; fuzzy matching. Private hashes (faces, tattoos and text blacked out) are created at the same time.
-- **Essay hash** (default on): slow; a short paragraph (at most **Max essay words**, default 60, and 350 characters) describing the people, objects and scene, with personal information removed, for fuzzy matching. Essays are stored locally until **Send Essays** sends them to the UMass Safe Matching service.
+- **Essay hash** (default on): slow; a short paragraph (at most **Max essay words**, default 60, and 350 characters) describing the people, objects and scene, with personal information removed, for fuzzy matching. When the ingestion completes, a **Send Essays** job starts by itself and sends them to the UMass Safe Matching service; choose **No** to send nothing.
 
 - **Max essay words** (default 60): word limit for new essays. Suggested max 60; more words make essays slower.
 
@@ -37,12 +37,12 @@ MD5 and PDQ run on any computer. The essay hash downloads the `qwen3-vl:4b-instr
 
 ### Send Essays
 
-Sends every essay in an archive to the UMass Safe Matching service, including essays first written for another archive with the same image. Images are never sent. Your administrator must enable Safe Match first.
+Sends every essay in an archive to the UMass Safe Matching service, including essays first written for another archive with the same image. Images are never sent. Your administrator must enable Safe Match first. It starts by itself after an ingestion with essays, and you can run it for any archive.
 
 - **Investigator email:** sent with each essay, so that investigators with similar files can contact you.
 - **Share file names** (default No): other investigators see them in their matches. RescueBox cannot withdraw a file name once it is sent.
 
-The job finishes when UMass has every essay. It fails if Safe Match is not running, or if UMass accepts nothing for 10 minutes; the result says how many essays were sent. Run it again with the same label: nothing is ingested again, and sending an essay twice is harmless. Canceling the job does not recall essays that are already queued.
+The job finishes when UMass has every essay. It fails if Safe Match is not running, or if UMass accepts nothing for 10 minutes; the result says how many essays were sent. Click **Retry** in the Jobs list, or run it again with the same label: nothing is ingested again, and sending an essay twice is harmless. Canceling the job does not recall essays that are already queued.
 
 ### Delete Archive
 

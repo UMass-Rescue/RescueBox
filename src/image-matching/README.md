@@ -51,6 +51,8 @@ The **essay** is one plain paragraph describing people, then key objects, then t
 
 **Send Essays** takes a label, the investigator's email and whether to share file names (default No). It queues every essay in the archive at the [Safe Match intermediary](../safe-match-intermediary/README.md), then waits until UMass has them all. It fails with a reason if the intermediary is off, if UMass refuses an essay, or if none is accepted for 10 minutes. Running it again is safe: UMass replaces an essay only with a higher `ESSAY_VERSION` (`hashing/essay.py`), which identifies the model, prompt and redaction that wrote it. Raise it when any of those change.
 
+In the RescueBox UI, an ingestion with Essay Yes starts Send Essays as a second job, shown with the first in the Jobs list. A failed Send Essays job has a **Retry** button there. Callers of the API start Send Essays themselves.
+
 ## Requirements
 
 - PostgreSQL with pgvector, started by `./run_backend_server`.

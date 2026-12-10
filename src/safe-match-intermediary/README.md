@@ -90,6 +90,7 @@ and address `127.0.0.1` or `localhost`, which keeps web pages from using the ser
 | Endpoint | Body | Response |
 |---|---|---|
 | `POST /v1/upload` | `sha256`, `investigator_email`, `essay_version`, `essay`, optional `file_name` | `202 {sha256, essay_version, delivery: "queued"}` once the upload is stored. |
+| `POST /v1/deliveries` | `investigator_email`, `sha256s` (1–500 hashes) | `200 {pending, failed}`: how many of these uploads are still queued or were refused. Uploads in neither count were delivered. |
 | `POST /v1/query` | `essay`, optional `top_k` (1–1000, default 10) | `200 {model, matches: [{sha256, distance, essay_version, investigators}]}`, closest first. |
 | `GET /v1/status` | none | See above. |
 
