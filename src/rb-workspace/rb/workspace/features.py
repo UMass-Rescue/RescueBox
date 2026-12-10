@@ -350,6 +350,41 @@ def _compute_text_chunks(items):
     return res
 
 
+PII_ENTITIES = ["PERSON", "PHONE_NUMBER", "EMAIL_ADDRESS", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "IP_ADDRESS"]
+PII_MAX_CHARS = 100_000  # the reader shows at most this much text, so spans beyond it would never be seen
+PII_MIN_SCORE = 0.5
+
+
+def _pii_available() -> tuple[bool, str]:
+    import importlib.util
+
+    ok = importlib.util.find_spec("presidio_analyzer") is not None and importlib.util.find_spec("en_core_web_lg") is not None
+    return ok, "" if ok else "Presidio or the spaCy model en_core_web_lg is not installed"
+
+
+def _compute_pii(items):
+    """Personal identifiers in text files (Presidio, the engine essay redaction uses): counts and character spans."""
+    from image_matching.hashing.privacy import _engines
+
+    analyzer = _engines()[0]
+    res: Result = {}
+    for sha, p in items:
+        try:
+            txt = Path(p).read_text(encoding="utf-8", errors="ignore")[:PII_MAX_CHARS]
+        except OSError as exc:
+            res[sha] = ("failed", str(exc))
+            continue
+        found = [r for r in analyzer.analyze(text=txt, entities=PII_ENTITIES, language="en") if r.score >= PII_MIN_SCORE]
+        if not found:
+            res[sha] = ("empty", None)
+            continue
+        counts: dict[str, int] = {}
+        for r in found:
+            counts[r.entity_type] = counts.get(r.entity_type, 0) + 1
+        res[sha] = ("done", {"counts": counts, "spans": sorted([r.start, r.end, r.entity_type] for r in found)[:500]})
+    return res
+
+
 register(FeatureSpec("pdq", "PDQ hash", ("image",), 0.15, 0.0, _compute_pdq, batch=16, model="pdq"))
 register(FeatureSpec("semantic", "Semantic hash", ("image",), 1.6, 8.0, _compute_semantic, batch=8, model="siglip2-so400m"))
 register(FeatureSpec("private", "Private semantic hash", ("image",), 7.0, 12.0, _compute_private, batch=2, model="clipseg+siglip2"))
@@ -373,6 +408,12 @@ register(
     FeatureSpec(
         "text_chunks", "Text embeddings", ("text",), 0.6, 12.0, _compute_text_chunks, batch=8,
         model="bge-m3", available=lambda: _hf_cached("BAAI/bge-m3"),
+    )
+)
+register(
+    FeatureSpec(
+        "pii", "Personal identifiers", ("text",), 0.2, 6.0, _compute_pii, batch=8,
+        model="presidio+en_core_web_lg", available=_pii_available,
     )
 )
 FEATURE_ORDER = list(FEATURES)

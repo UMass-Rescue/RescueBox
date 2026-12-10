@@ -2,6 +2,7 @@
 import asyncio
 
 import httpx
+import pytest
 from nicegui import ui
 from nicegui.testing import User
 
@@ -139,3 +140,31 @@ async def test_browse_remembers_last_folder(user: User) -> None:
     _remember_browse_dir(__import__("os").path.expanduser("~/.rescuebox/spike"))
     user.find("Browse").click()
     await user.should_see("thumbs", retries=20)  # a subfolder of the remembered folder
+
+
+async def test_text_review_reads_evidence_through_its_texts(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        r = await c.post(f"{API}/review/sessions", json={"scope": {"kind": "case", "id": 1}, "filters": [], "stack": True, "mode": "text"})
+        sid = r.json()["session_id"]
+        items = (await c.get(f"{API}/review/sessions/{sid}")).json()["items"]
+    assert items and all(it["texts"] for it in items)
+    # generated files (descriptions, transcripts) are folded into the evidence they were made from
+    assert not any(it["name"].endswith((".jpg.txt", ".ogg.txt")) for it in items)
+    assert any(t["via"] == "Description" for it in items for t in it["texts"])
+    await user.open(f"/review/session/{sid}")
+    await user.should_see("TEXT FROM", retries=20)
+    await user.should_see("Find in text", retries=20)
+    await user.should_see("VERDICT")
+
+
+async def test_review_after_transform_reads_the_new_text(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        runs = [j for j in (await c.get(f"{API}/jobs", params={"limit": 100})).json()
+                if j["type"] == "transform" and j["status"] == "succeeded" and (j.get("result_summary") or {}).get("made")]
+        if not runs:
+            pytest.skip("no Transform run with output in the spike data")
+        r = (await c.post(f"{API}/jobs/{runs[0]['id']}/review", json={"case_id": 1})).json()
+    assert r["vias"], "the review should open on the kind of text the run made"
+    await user.open(f"/review/session/{r['session_id']}?vias={r['vias'][0]}")
+    await user.should_see("TEXT FROM", retries=20)
+    await user.should_see(r["vias"][0], retries=20)

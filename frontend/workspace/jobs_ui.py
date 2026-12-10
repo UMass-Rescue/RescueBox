@@ -18,7 +18,7 @@ from nicegui import app, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress
-from frontend.workspace.shell import fmt_eta, frame
+from frontend.workspace.shell import active_case_id, fmt_eta, frame
 
 STATUS = {
     "queued": ("Queued", "grey"),
@@ -41,6 +41,18 @@ def open_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", path])
 
 
+def open_file(path: str) -> None:
+    """Open a file with its default application (e.g. a PDF in Preview)."""
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    elif sys.platform == "win32":
+        import os  # noqa: PLC0415
+
+        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
 def job_actions(j: dict) -> list[tuple[str, str, Callable[[], Any]]]:
     """(label, icon, handler) for what to do with a finished job's result."""
     if j["status"] != "succeeded":
@@ -55,11 +67,28 @@ def job_actions(j: dict) -> list[tuple[str, str, Callable[[], Any]]]:
     if t == "export" and s.get("path"):
         return [("Open folder", "folder_open", lambda: open_folder(s["path"]))]
     if t in ("import", "transform"):
+        acts: list[tuple[str, str, Callable[[], Any]]] = []
+        if t == "transform" and j.get("reviewable"):  # the run made output that still exists
+            acts.append(("Review", "rate_review", lambda: review_transform(j)))
         if j.get("case_id"):
-            return [("Open case", "work", lambda: go(f"/cases/{j['case_id']}"))]
-        if t == "import" and s.get("archive_id"):
-            return [("Investigate it", "search", lambda: go(f"/investigate?archive={s['archive_id']}"))]
+            acts.append(("Open case", "work", lambda: go(f"/cases/{j['case_id']}")))
+        elif t == "import" and s.get("archive_id"):
+            acts.append(("Investigate it", "search", lambda: go(f"/investigate?archive={s['archive_id']}")))
+        return acts
     return []
+
+
+async def review_transform(j: dict) -> None:
+    """Open a text review of what a Transform run generated, showing the new kind of text first."""
+    from urllib.parse import urlencode  # noqa: PLC0415
+
+    try:
+        r = await api.post(f"/jobs/{j['id']}/review", {"case_id": active_case_id()})
+    except api.ApiError as e:
+        ui.notify(e.detail, type="warning")
+        return
+    q = f"?{urlencode({'vias': ','.join(r['vias'])})}" if r.get("vias") else ""
+    ui.navigate.to(f"/review/session/{r['session_id']}{q}")
 
 
 def message(j: dict) -> str:

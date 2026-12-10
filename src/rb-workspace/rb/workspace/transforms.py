@@ -261,10 +261,11 @@ def run_transform(ctx: JobContext) -> dict:
             continue  # up to date; nothing to extend
         group = d["label"] if d else _next_label(a["label"], t)
         steps.append((ctx.add_step(f"{t.title}: {a['label']}", total=len(todo), group=group), a, todo, d))
-    made, labels = 0, []
+    made, labels, ids = 0, [], []
     for idx, a, todo, d in steps:
         did = _ensure_derived(a, t, d)
         labels.append(q1("SELECT label FROM archives WHERE id=:i", i=did)["label"])  # type: ignore[index]
+        ids.append(did)
         ctx.start(idx)
         fails = 0
         for f in todo:
@@ -309,4 +310,5 @@ def run_transform(ctx: JobContext) -> dict:
         x("UPDATE archives SET ingested_at = now() WHERE id = :d", d=did)
         ctx.finish(idx, detail=f"{len(todo) - fails} output(s)" + (f", {fails} failed" if fails else ""))
     msg = f"{t.title} complete — {made} new output(s)" + (f" in {', '.join(labels)}" if labels else "")
-    return {"made": made, "derived": labels, "message": msg}
+    # derived_ids: the archives this run created or extended (Review opens them, read through the new text)
+    return {"made": made, "derived": labels, "derived_ids": ids, "transform": t.key, "message": msg}

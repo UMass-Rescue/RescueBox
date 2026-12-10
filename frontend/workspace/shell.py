@@ -38,6 +38,31 @@ body {{ background: #f8fafc; }}
 .rb-vchip {{ position: absolute; top: 6px; left: 6px; font-size: 11px; padding: 1px 7px; border-radius: 999px; color: white; }}
 .v1 {{ background: #b91c1c; }} .v2 {{ background: #d97706; }} .v3 {{ background: #64748b; }}
 .rb-chip {{ display: inline-block; font-size: 11px; padding: 1px 7px; margin: 1px; border-radius: 999px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; }}
+/* Review: non-image items in the image grid, the text list, and the reader */
+.rb-icon-tile {{ height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #475569; padding: 8px; text-align: center; }}
+.rb-icon-tile .material-icons {{ font-size: 44px; }}
+.rb-icon-tile .k {{ font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }}
+.rb-icon-tile .n {{ font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.rb-row {{ padding: 8px 10px; border-radius: 10px; background: white; border: 1px solid #e2e8f0; cursor: pointer; }}
+.rb-row:hover {{ border-color: #94a3b8; }}
+.rb-row.cur {{ outline: 2px solid #2563eb; border-color: transparent; }}
+.rb-row-inner {{ display: flex; gap: 10px; align-items: flex-start; width: 100%; }}
+.rb-row-inner > .material-icons {{ font-size: 22px; color: #64748b; margin-top: 1px; }}
+.rb-row-main {{ min-width: 0; flex: 1; }}
+.rb-row-head {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
+.rb-row-head .name {{ font-weight: 600; overflow-wrap: anywhere; }}
+.rb-row .rb-vchip, .rb-row .rb-badge {{ position: static; white-space: nowrap; }}
+.rb-snip {{ font-size: 13px; color: #334155; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }}
+.rb-snip.none {{ color: #94a3b8; font-style: italic; }}
+.rb-blur-text {{ filter: blur(5px); user-select: none; }}
+.rb-reader-text {{ position: relative; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.55; max-height: 56vh; overflow: auto; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px 12px; border-radius: 8px; }}
+.rb-reader-text.mono {{ font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }}
+.rb-find {{ background: #fde68a; border-radius: 2px; }}
+.rb-find-cur {{ background: #f59e0b; color: #111827; }}
+.rb-hit {{ background: #dbeafe; }}
+.rb-pii {{ background: #fce7f3; border-bottom: 1px dashed #db2777; }}
+.rb-ts {{ color: #2563eb; cursor: pointer; font-family: ui-monospace, Menlo, monospace; }}
+.rb-ts:hover {{ text-decoration: underline; }}
 .rb-muted {{ color: #64748b; }}
 .q-btn.rb-primary {{ background: {MAROON} !important; color: white !important; }}
 </style>

@@ -50,7 +50,10 @@ user's Mac:
    progress lives on the job page) and the header shows *N jobs running*; a notification with *Open case* appears on
    whatever page you are on when it finishes. The UFDR job reports the device name and "report MD5s verified".
 3. **Transform** → Describe Images and Transcribe Audio on case123 → derived archives appear nested under
-   their parents on the case page. Re-running processes 0 files.
+   their parents on the case page. Re-running processes 0 files. When a run finishes, **Review** (in the
+   notification or on the job page) opens a text review of the new archive(s): case123 narrowed to them, starting
+   on the new kind of text, with verdicts counting toward the original images and recordings. Outside a case it
+   is a browse-and-tag review.
 4. **Investigate** → Image Matching on case123 with a Merkel photo (copy one out of the demo folder),
    PDQ + Semantic + Essay + Face → the *Some preparation will run first* dialog lists missing essays/faces per
    archive with estimates → *Run all*. Results are blurred and greyscale; Select all → Tag "Subject A".
@@ -58,6 +61,12 @@ user's Mac:
 5. **Review** → case123 narrowed to tag *Subject A*; filters Unreviewed + Deduplicate by PDQ/semantic hash;
    the funnel shows counts. In the session: `1`/`2`/`3` decide and advance, `←/→` move, `↑/↓` move a row, `PgUp/PgDn` change page, `Space` (or `R`) reveals — these keys never scroll the page,
    `T` tags, `N` notes. Review the *tag* alone (no case) → browse-and-tag only.
+   Then switch **Mode** to *Text* for case123: each item is still the original file, read through its text
+   (a text file itself, or the transcript, description, extracted document text or summary made from it); a verdict
+   counts toward the original and records what it was decided from ("…from the description (moondream); image not
+   viewed"). The reader has tabs per text, `/` find, clickable transcript timestamps, `Tab` next text, `P` play/pause;
+   filters Skip empty text, Deduplicate identical text and Contains personal identifiers. In image mode, text,
+   documents and recordings show as icons and open in the same reader.
 6. **Export** → VICS JSON for case123, Reviewed files report, CASE JSON-LD (validates with `case_validate`),
    Semantic hash metadata, Derived archive files → *Submitted*, then the notification's *Open folder*.
 7. **Delete** → on the case page, ⋮ → *Delete permanently…* on a transformation (type its label);

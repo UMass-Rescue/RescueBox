@@ -139,7 +139,9 @@ class ScopePicker:
                     with ui.row().classes("w-full gap-2"):
                         tag_opts = {0: "— all files —", **{t["id"]: t["name"] for t in self.tags}}
                         self.narrow_tag = ui.select(tag_opts, value=preset.get("tag_id") or 0, label="Narrow to tag (optional)", on_change=lambda _: self._changed()).props("outlined").classes("w-72")
-                        arch_opts = {a["id"]: a["label"] for a in self.archives if a["parent_archive_id"] is None}
+                        keep = set(preset.get("archives") or [])  # e.g. the derived archives a Transform run made
+                        arch_opts = {a["id"]: ("↳ " if a["parent_archive_id"] else "") + a["label"] for a in self.archives
+                                     if a["parent_archive_id"] is None or a["id"] in keep}
                         self.narrow_arch = ui.select(arch_opts, value=preset.get("archives") or [], multiple=True, label="Only these archives (optional)", on_change=lambda _: self._changed()).props("outlined use-chips").classes("w-96")
             elif kind == "archive":
                 opts = {a["id"]: ("↳ " if a["parent_archive_id"] else "") + a["label"] for a in self.archives}
@@ -437,7 +439,10 @@ def file_facts(f: dict) -> None:
             ui.label("FOUND BY").classes("text-xs font-bold rb-muted mt-2")
             for fb in f["found_by"][:6]:
                 chips = " ".join(f"[{k}]" for k in (fb["signals"] or {}))
-                ui.label(f"{fb['title'].split(' on ')[0]} {fb['score']:.2f} {chips}")
+                where = f" in the {fb['via'].lower()}" if fb.get("via") else ""  # a Search Text hit in a transcript, description, …
+                ui.label(f"{fb['title'].split(' on ')[0]} {fb['score']:.2f} {chips}{where}")
+                if fb.get("query"):
+                    ui.label(f"for “{fb['query']}”").classes("text-xs rb-muted -mt-1")
         if f.get("derived_from"):
             ui.label("DERIVED FROM").classes("text-xs font-bold rb-muted mt-2")
             for d in f["derived_from"]:

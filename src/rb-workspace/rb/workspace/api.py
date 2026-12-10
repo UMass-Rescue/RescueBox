@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
-from rb.workspace import deletion, features, importer, jobs, review, settings
+from rb.workspace import deletion, features, importer, jobs, review, settings, texts
 from rb.workspace.config import thumb_path, work_path
 from rb.workspace.db import q, q1, x
 from rb.workspace.exporters import EXPORTERS
@@ -238,8 +238,11 @@ def file_text(sha: str) -> str:
     return p.read_text(encoding="utf-8", errors="ignore")[:20000]
 
 
+TEXT_LIMIT = 100_000  # characters of each text sent to the reader
+
+
 @router.get("/files/{sha}")
-def file_detail(sha: str, case_id: int | None = None) -> dict:
+def file_detail(sha: str, case_id: int | None = None, with_text: bool = False) -> dict:
     f = q1("SELECT * FROM files WHERE sha256=:s", s=sha)
     if not f:
         raise HTTPException(404)
@@ -259,14 +262,45 @@ def file_detail(sha: str, case_id: int | None = None) -> dict:
     f["derivatives"] = q(
         "SELECT l.derived_sha256, l.transform_key, l.model, a.label FROM file_lineage l JOIN archives a ON a.id=l.derived_archive_id WHERE l.source_sha256=:s", s=sha
     )
+    # The texts this file can be read through (its own text, then generated ones), best first.
+    f["texts"] = texts.texts_for([sha])[sha]
+    for t in f["texts"]:
+        t["mono"] = (t.get("ext") or "").lower() in texts.MONO_EXT
+        if with_text:
+            t["text"], t["total"] = texts.read_text(t["sha"], TEXT_LIMIT)
+            t["truncated"] = t["total"] > len(t["text"])
+            t["timestamps"] = t["via"] == "Transcript"
+    if with_text and f["texts"]:
+        pii = {r["sha256"]: r for r in q(
+            "SELECT sha256, status, payload FROM file_features WHERE feature='pii' AND sha256 = ANY(:s)", s=[t["sha"] for t in f["texts"]])}
+        for t in f["texts"]:
+            r = pii.get(t["sha"])
+            t["pii"] = (r["payload"] or {}) if r and r["status"] == "done" else ({"counts": {}} if r else None)
     if case_id:
         f["verdict"] = q1("SELECT * FROM verdicts WHERE case_id=:c AND sha256=:s", c=case_id, s=sha)
+        if f["verdict"]:
+            f["verdict"]["basis_text"] = review.basis_text(f["verdict"].get("basis"), f["verdict"].get("propagated_from"))
+        # Hits on the file itself or on one of its texts (Search Text finds transcripts, not recordings).
+        text_label = {t["sha"]: t["label"] for t in f["texts"] if t["sha"] != sha}
         f["found_by"] = q(
-            "SELECT j.id AS job_id, j.title, r.score, r.signals FROM job_results r JOIN jobs j ON j.id=r.job_id "
-            "WHERE r.sha256=:s AND j.case_id=:c ORDER BY j.id DESC",
-            s=sha, c=case_id,
+            "SELECT j.id AS job_id, j.title, j.params, r.sha256, r.score, r.signals, r.payload FROM job_results r JOIN jobs j ON j.id=r.job_id "
+            "WHERE r.sha256 = ANY(:s) AND j.case_id=:c ORDER BY j.id DESC",
+            s=[sha, *text_label], c=case_id,
         )
+        for r in f["found_by"]:
+            r["via"] = text_label.get(r["sha256"])
+            r["snippet"] = (r.pop("payload") or {}).get("snippet")
+            r["query"] = ((r.pop("params") or {}).get("params") or {}).get("query")
     return f
+
+
+@router.get("/files/{sha}/path")
+def file_path(sha: str) -> dict:
+    """Where the original can be opened on this machine (the app runs on the investigator's computer)."""
+    p = content_path(sha)
+    if not p:
+        raise HTTPException(404, "The original file is not available")
+    return {"path": str(p)}
 
 
 @router.post("/scope/summary")
@@ -343,7 +377,16 @@ def list_jobs(limit: int = 50, active: bool = False, tool_key: str | None = None
     )
     for r in rows:
         r["steps"] = q("SELECT * FROM job_steps WHERE job_id=:j ORDER BY idx", j=r["id"])
+        _mark_reviewable(r)
     return rows
+
+
+def _mark_reviewable(j: dict) -> dict:
+    """reviewable: a finished Transform run that made output which still exists, so the UI offers Review."""
+    s = j.get("result_summary") or {}
+    if j.get("type") == "transform":
+        j["reviewable"] = j.get("status") == "succeeded" and (s.get("made") or 0) > 0 and bool(review.transform_archives(j))
+    return j
 
 
 @router.get("/jobs/{jid}")
@@ -351,13 +394,27 @@ def job_detail(jid: int) -> dict:
     j = jobs.get_job(jid)
     if not j:
         raise HTTPException(404)
-    return j
+    return _mark_reviewable(j)
 
 
 @router.post("/jobs/{jid}/cancel")
 def cancel_job(jid: int) -> dict:
     jobs.cancel(jid)
     return {"ok": True}
+
+
+@router.post("/jobs/{jid}/review")
+def review_job_output(jid: int, body: dict = Body(default={})) -> dict:
+    """Start a text review of what a finished Transform run generated. body.case_id: the case open in the UI."""
+    j = jobs.get_job(jid)
+    if not j:
+        raise HTTPException(404, f"Job {jid} not found")
+    if j["type"] != "transform" or j["status"] != "succeeded":
+        raise HTTPException(409, "Only a finished Transform run can be reviewed this way")
+    try:
+        return review.session_for_transform(j, body.get("case_id"))
+    except ValueError as e:
+        raise _err(e) from e
 
 
 @router.get("/jobs/{jid}/results")
@@ -413,33 +470,47 @@ def delete_tag(tid: int) -> dict:
 def review_filters() -> list[dict]:
     return [
         {"key": f.key, "label": f.label, "kind": f.kind, "requires": [features.FEATURES[r].label for r in f.requires], "case_only": f.case_only,
-         "params": list(f.params)}
+         "params": list(f.params), "modes": list(f.modes)}
         for f in review.FILTERS.values()
     ]
 
 
+def _mode(body: dict) -> tuple[str, bool]:
+    mode = body.get("mode") or "image"
+    if mode not in review.MODES:
+        raise HTTPException(422, f"Review mode must be one of {', '.join(review.MODES)}")
+    return mode, bool(body.get("include_textless"))
+
+
 @router.post("/review/plan")
 def review_plan(body: dict = Body(...)) -> dict:
-    return review.funnel(body["scope"], body.get("filters") or [])
+    mode, textless = _mode(body)
+    return review.funnel(body["scope"], body.get("filters") or [], mode, textless)
 
 
 @router.post("/review/sessions")
 def review_session(body: dict = Body(...)) -> dict:
-    scope, filters, stack = body["scope"], body.get("filters") or [], bool(body.get("stack", True))
+    scope, stack = body["scope"], bool(body.get("stack", True))
+    mode, textless = _mode(body)
+    filters = review.active_filters(scope, body.get("filters") or [], mode)
     required = sorted({r for f in filters for r in review.FILTERS[f["key"]].requires})
     if required and features.plan(required, scope)["needs_prep"]:
-        jid = jobs.submit("review_prepare", f"Prepare review of {describe(scope)}", {"filters": filters, "stack": stack}, scope=scope,
+        jid = jobs.submit("review_prepare", f"Prepare review of {describe(scope)}",
+                          {"filters": filters, "stack": stack, "mode": mode, "include_textless": textless}, scope=scope,
                           case_id=scope["id"] if scope["kind"] == "case" else None)
         return {"job_id": jid}
-    return {"session_id": review.create_session(scope, filters, stack)}
+    return {"session_id": review.create_session(scope, filters, stack, mode, textless)}
+
+
+def _csv(value: str | None, cast=str) -> list | None:
+    """Absent = no filter (None); present but empty = nothing selected ([])."""
+    return None if value is None else [cast(v) for v in value.split(",") if v]
 
 
 @router.get("/review/sessions/{sid}")
-def review_items(sid: int, status: str = "all", archives: str | None = None) -> dict:
-    # Absent = no archive filter; present but empty = no archives selected.
-    arch = None if archives is None else [int(a) for a in archives.split(",") if a]
+def review_items(sid: int, status: str = "all", archives: str | None = None, vias: str | None = None) -> dict:
     try:
-        return review.session_items(sid, status, arch)
+        return review.session_items(sid, status, _csv(archives, int), _csv(vias))
     except KeyError as e:
         raise _err(e) from e
 
@@ -448,7 +519,8 @@ def review_items(sid: int, status: str = "all", archives: str | None = None) -> 
 def put_verdict(body: dict = Body(...)) -> dict:
     if not body.get("case_id"):
         raise HTTPException(422, "Verdicts belong to a case: archive and tag reviews are browse-and-tag only")
-    review.set_verdict(int(body["case_id"]), body["sha256"], body.get("category"), body.get("note"), body.get("members"), body.get("reviewer"))
+    review.set_verdict(int(body["case_id"]), body["sha256"], body.get("category"), body.get("note"), body.get("members"), body.get("reviewer"),
+                       body.get("basis"))
     return {"ok": True}
 
 

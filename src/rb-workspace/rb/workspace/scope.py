@@ -66,7 +66,8 @@ def describe(scope: dict) -> str:
             t = q1("SELECT name FROM tags WHERE id=:i", i=scope["tag_id"])
             s += f" · narrowed to {t['name'] if t else '?'}"
         if scope.get("archives"):
-            s += f" · {len(scope['archives'])} archive(s)"
+            labels = [r["label"] for r in q("SELECT label FROM archives WHERE id = ANY(:i) ORDER BY id", i=list(scope["archives"]))]
+            s += " · " + (", ".join(labels) if 0 < len(labels) <= 2 else f"{len(scope['archives'])} archive(s)")
         return s
     if kind == "archive":
         a = q1("SELECT label FROM archives WHERE id=:i", i=scope["id"])

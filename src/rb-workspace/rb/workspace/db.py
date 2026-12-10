@@ -201,6 +201,15 @@ CREATE TABLE IF NOT EXISTS settings (
   value jsonb NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Text review: sessions have a mode (image | text); a verdict records what it was decided from;
+-- lineage is looked up both ways (generated text → its evidence, evidence → its texts).
+ALTER TABLE review_sessions ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'image';
+ALTER TABLE review_sessions ADD COLUMN IF NOT EXISTS options jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE verdicts ADD COLUMN IF NOT EXISTS basis jsonb;
+ALTER TABLE verdict_history ADD COLUMN IF NOT EXISTS basis jsonb;
+CREATE INDEX IF NOT EXISTS file_lineage_derived ON file_lineage(derived_sha256);
+CREATE INDEX IF NOT EXISTS file_lineage_source ON file_lineage(source_sha256);
 """
 
 

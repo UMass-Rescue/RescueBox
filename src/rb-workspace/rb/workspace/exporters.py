@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from rb.workspace import settings
+from rb.workspace import review, settings
 from rb.workspace.config import DERIVED_DIR
 from rb.workspace.db import q, q1
 from rb.workspace.jobs import JobContext, handler
@@ -177,26 +177,30 @@ def _report(ctx, scope, out_dir, opts):
     ctx.finish(s1, detail=f"{len(rows)} file(s)")
     base = f"{case['case_number']}_reviewed_{_stamp()}"
     csv_path, html_path = out_dir / f"{base}.csv", out_dir / f"{base}.html"
-    hdr = ["sha256", "md5", "verdict", "note", "reviewer", "decided_at", "tags", "copies"]
+    hdr = ["sha256", "md5", "verdict", "note", "reviewer", "decided_at", "decided_from", "tags", "copies"]
+
+    def basis(v: dict) -> str:
+        return review.basis_text(v.get("basis"), v.get("propagated_from")) or ""
+
     with open(csv_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(hdr)
         for r in rows:
             v = r["verdict"]
-            w.writerow([r["sha256"], r["file"]["md5"], CATEGORY[v["category"]], v["note"], v["reviewer"], v["decided_at"],
+            w.writerow([r["sha256"], r["file"]["md5"], CATEGORY[v["category"]], v["note"], v["reviewer"], v["decided_at"], basis(v),
                         "; ".join(r["tags"]), " | ".join(f"{c['label']} › {c['device_path'] or c['rel_path']}" for c in r["copies"])])
     trs = "".join(
         "<tr>" + "".join(f"<td>{html.escape(str(x or ''))}</td>" for x in (
             CATEGORY[r["verdict"]["category"]], r["verdict"]["note"], ", ".join(r["tags"]),
             "<br>".join(f"{c['label']} › {c['device_path'] or c['rel_path']}" for c in r["copies"]), r["sha256"][:16] + "…",
-            r["verdict"]["reviewer"], r["verdict"]["decided_at"])) + "</tr>"
+            r["verdict"]["reviewer"], r["verdict"]["decided_at"], basis(r["verdict"]))) + "</tr>"
         for r in rows
     ).replace("&lt;br&gt;", "<br>")
     html_path.write_text(
         f"<html><head><meta charset='utf-8'><title>{case['case_number']} reviewed files</title>"
         "<style>body{font-family:sans-serif}td,th{border:1px solid #ccc;padding:4px;font-size:13px}</style></head><body>"
         f"<h1>Case {html.escape(case['case_number'])} — reviewed files</h1><p>{len(rows)} file(s). Generated {datetime.now():%Y-%m-%d %H:%M}.</p>"
-        "<table><tr><th>Verdict</th><th>Note</th><th>Tags</th><th>Copies</th><th>SHA-256</th><th>Reviewer</th><th>Decided</th></tr>"
+        "<table><tr><th>Verdict</th><th>Note</th><th>Tags</th><th>Copies</th><th>SHA-256</th><th>Reviewer</th><th>Decided</th><th>Decided from</th></tr>"
         f"{trs}</table></body></html>",
         encoding="utf-8",
     )
@@ -314,7 +318,9 @@ def _case_jsonld(ctx, scope, out_dir, opts):
         a_ = graph.create(
             Assertion, id=f"kb:verdict-{v['sha256'][:24]}",
             statement=[f"Verdict {CATEGORY.get(v['category'])} by {v['reviewer'] or 'unknown'} at {v['decided_at']}"
-                       + (f" (propagated from {v['propagated_from'][:12]})" if v["propagated_from"] else "") + (f": {v['note']}" if v["note"] else "")],
+                       + (f" (propagated from {v['propagated_from'][:12]})" if v["propagated_from"] else "")
+                       + (f". {review.basis_text(v.get('basis'))}" if v.get("basis") else "")
+                       + (f": {v['note']}" if v["note"] else "")],
         )
         actions.append(a_)
         actions.append(graph.create(

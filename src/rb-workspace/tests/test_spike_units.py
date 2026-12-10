@@ -43,3 +43,30 @@ def test_merge_unions_transitively(monkeypatch):
     items = [{"sha": s, "members": [s]} for s in "abcd"]
     out = _merge(items, [(0, 1), (1, 2)])
     assert [sorted(i["members"]) for i in out] == [["a", "b", "c"], ["d"]]
+
+
+def test_text_helpers_strip_transcript_markup():
+    from rb.workspace import texts
+
+    transcript = "Language: en\n\n[    0.0s] Meet me at the\n[    2.5s] bus station.\n"
+    assert texts.plain(transcript) == "Meet me at the bus station."
+    assert texts.normalized("  Meet ME\n\nat the  bus station. ") == texts.normalized("meet me at the bus station.")
+    assert texts.is_empty("Language: en\n\n[    0.0s] \n")
+    assert [round(t, 1) for _, _, t in texts.timestamps(transcript)] == [0.0, 2.5]
+    # Search Text matches whitespace-collapsed chunks that may start mid-word
+    full = "Notes.\nMeet me Friday at the bus\nstation before noon."
+    start, end = texts.locate(full, "eet me Friday at the bus station before")
+    assert full[start:end].startswith("eet me Friday") and full[start:end].endswith("before")
+
+
+def test_verdict_basis_in_words():
+    from rb.workspace.review import basis_text
+
+    assert basis_text({"via": "Description", "model": "moondream:latest", "source_kind": "image", "source_viewed": False}) == (
+        "Decided from the description (moondream); image not viewed")
+    assert basis_text({"via": "Transcript", "model": "whisper-base", "source_kind": "audio", "source_viewed": True}) == (
+        "Decided from the transcript (whisper-base); audio also played")
+    assert basis_text({"via": "image", "source_kind": "image", "source_viewed": False}) == "Decided from the image while it was blurred"
+    assert basis_text({"via": "Text", "source_kind": "text", "source_viewed": True}) == "Decided from the text"
+    assert basis_text(None) is None
+    assert basis_text(None, "0123456789abcdef").startswith("Propagated from the stack representative 0123456789ab")

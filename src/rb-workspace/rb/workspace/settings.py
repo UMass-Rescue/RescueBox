@@ -11,6 +11,7 @@ from rb.workspace.db import jdump, q, x
 DEFAULTS: dict[str, tuple[Any, str, str, str]] = {
     "reviewer_name": ("", "Reviewer name", "General", "Stamped on verdicts."),
     "blur_default": (True, "Blur + greyscale thumbnails by default", "General", "Exposure control."),
+    "blur_text_default": (False, "Blur text in text review by default", "General", "Exposure control for disturbing chats or documents."),
     "export_dir": (str(EXPORT_DIR), "Default export folder", "Storage", ""),
     "import_defaults": (
         {"md5": True, "pdq": True, "semantic": True, "private": False, "essay": False},
