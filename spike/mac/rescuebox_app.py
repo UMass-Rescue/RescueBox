@@ -90,7 +90,9 @@ def _exit_with_parent() -> None:
 
 
 def run_server() -> None:
-    os.environ.setdefault("RESCUEBOX_SPIKE_DATA", str(APP_DIR))
+    # Always the app's own folder: from a checkout, spike/env.sh exports the dev spike's data folder, and the app's
+    # database must never be paired with another installation's files.
+    os.environ["RESCUEBOX_SPIKE_DATA"] = str(APP_DIR)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     # Headless plotting: inside a .app, matplotlib otherwise picks the Cocoa backend, which blocks when a
     # plugin imports pyplot from a job thread (face detection does).
