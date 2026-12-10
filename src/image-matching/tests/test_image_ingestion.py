@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
 from image_matching import archive_store
 from image_matching.hashing import hashers
 from image_matching.image_ingestion.tasks import (
@@ -15,11 +17,17 @@ from image_matching.image_ingestion.tasks import (
     ingest_task_schema,
     rename_archive,
     rename_task_schema,
+    send_essays,
+    send_parameters_cli_parse,
+    send_task_schema,
 )
 from rb.api.database import Archive, ArchiveFile, FileRecord
 from rb.api.models import DirectoryInput
+from rb.lib.safe_match import SafeMatchError
 from sqlmodel import Session, SQLModel, create_engine
 
+TASKS = "image_matching.image_ingestion.tasks"
+SEND = {"label": "case", "investigator_email": " x@e.org ", "share_file_names": "no"}
 ALL_YES = {"md5": "yes", "pdq": "yes", "semantic": "yes", "essay": "yes"}
 INGEST_DEFAULTS = {"label": "case", "description": "", "max_essay_words": 60}
 ARCHIVE_TABLES = [FileRecord.__table__, Archive.__table__, ArchiveFile.__table__]
@@ -51,11 +59,16 @@ def test_ingest_schema_has_label_description_and_four_hash_options():
         "semantic",
         "essay",
         "max_essay_words",
+        "investigator_email",
+        "share_file_names",
     ]
-    assert schema.parameters[-1].value.default == 60
+    defaults = {p.key: p.value.default for p in schema.parameters}
+    assert defaults["max_essay_words"] == 60
+    assert defaults["share_file_names"] == "no"
 
 
-def test_delete_and_rename_schemas():
+def test_delete_rename_and_send_schemas():
+    assert [p.key for p in send_task_schema().parameters] == list(SEND)
     assert [p.key for p in delete_task_schema().parameters] == [
         "label",
         "retain_hashes",
@@ -135,6 +148,55 @@ def test_delete_and_rename_report_missing_label():
     store.rename_archive.assert_not_called()
 
 
+def test_ingest_result_has_the_title_that_starts_send_essays(tmp_path):
+    with (
+        _sqlite_session() as session,
+        patch(f"{TASKS}.Session", return_value=session),
+    ):
+        result = ingest_images(
+            {"input_dir": DirectoryInput(path=str(tmp_path))},
+            {**INGEST_DEFAULTS, **ALL_YES, "label": " case ", "essay": "no"},
+        )
+        assert archive_labels() == ["case"]
+    assert result.root.title == "Ingestion complete"
+
+
+def test_send_essays_sends_each_distinct_file_once():
+    with _sqlite_session() as session:
+        paths = {"d/b.jpg": "a" * 64, "d/a.jpg": "a" * 64, "d/c.jpg": "c" * 64}
+        _ingest_paths(session, "case", paths)
+        _ingest_paths(session, "other", {"z.jpg": "e" * 64})
+        session.get(FileRecord, "a" * 64).essay = "an essay"
+        session.get(FileRecord, "e" * 64).essay = "another case"
+        session.commit()
+        with (
+            patch(f"{TASKS}.Session", return_value=session),
+            patch(f"{TASKS}.essay_upload.send_essays") as send,
+        ):
+            send_essays({}, SEND)
+    essays = {"a" * 64: ("an essay", "b.jpg")}
+    assert send.call_args.args[1:] == (essays, "x@e.org", False)
+
+
+def test_send_essays_fails_with_the_reason():
+    with (
+        _sqlite_session() as session,
+        patch(f"{TASKS}.Session", return_value=session),
+        patch(f"{TASKS}.essay_upload.send_essays") as send,
+    ):
+        with pytest.raises(HTTPException, match="No archive"):
+            send_essays({}, SEND)
+        _ingest_paths(session, "case", {"a.jpg": "a" * 64})
+        with pytest.raises(HTTPException, match="no essays"):
+            send_essays({}, SEND)
+        send.assert_not_called()
+        session.get(FileRecord, "a" * 64).essay = "an essay"
+        session.commit()
+        send.side_effect = SafeMatchError("undelivered", "UMass is down")
+        with pytest.raises(HTTPException, match="UMass is down"):
+            send_essays({}, SEND)
+
+
 def test_ingest_rejects_existing_label(tmp_path):
     store = MagicMock()
     with (
@@ -211,10 +273,12 @@ def test_delete_with_retain_keeps_all_hashes():
 
 
 def test_cli_parsers():
-    params = ingest_parameters_cli_parse("case|details|yes|no|yes|no|40")
+    params = ingest_parameters_cli_parse("case|details|yes|no|yes|no|40|x@e.org|no")
     assert params["label"] == "case"
     assert params["pdq"] == "no"
     assert params["max_essay_words"] == 40
+    assert params["investigator_email"] == "x@e.org"
+    assert send_parameters_cli_parse("case| x@e.org |no") == SEND
     assert delete_parameters_cli_parse("case,no") == {
         "label": "case",
         "retain_hashes": "no",

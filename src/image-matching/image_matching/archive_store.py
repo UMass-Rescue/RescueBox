@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any, cast
 
 from rb.api.database import Archive, ArchiveFile, FileRecord
@@ -41,6 +42,18 @@ def link_files(session: Session, archive: Archive, paths: dict[str, str]) -> Non
         ArchiveFile(archive_id=archive.id, file_sha256=sha256, path=path)
         for path, sha256 in paths.items()
     )
+
+
+def list_essays(session: Session, archive: Archive) -> dict[str, tuple[str, str]]:
+    """The essay and file name of each of the archive's files that has an essay."""
+    rows = session.exec(
+        select(FileRecord.sha256, FileRecord.essay, ArchiveFile.path)
+        .join(ArchiveFile)
+        .where(cast(Any, _link_cols["archive_id"]) == archive.id)
+        .where(FileRecord.essay != "")
+        .order_by(cast(Any, _link_cols["path"]))
+    ).all()
+    return {sha256: (essay, Path(path).name) for sha256, essay, path in rows}
 
 
 def rename_archive(session: Session, archive: Archive, new_label: str) -> None:

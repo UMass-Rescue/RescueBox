@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
-from image_matching import archive_store
+from fastapi import HTTPException
+from image_matching import archive_store, essay_upload
 from image_matching.hashing.essay import ESSAY_MAX_WORDS, ensure_essay_model
 from image_matching.hashing.hashers import (
     HASH_OPTIONS,
@@ -22,6 +23,7 @@ from rb.api.models import (
     TextParameterDescriptor,
     TextResponse,
 )
+from rb.lib.safe_match import SafeMatchClient, SafeMatchError, status_warning
 from sqlmodel import Session
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -35,8 +37,8 @@ HASH_LABELS: dict[str, tuple[str, str]] = {
     ),
     "essay": (
         "Essay hash",
-        "Slow. Essay hashes will be sent to the UMass Safe Matching service "
-        "(not yet being done)",
+        "Slow. After ingestion, a Send Essays job sends the essays to the UMass "
+        "Safe Matching service",
     ),
 }
 
@@ -53,10 +55,19 @@ class IngestParameters(TypedDict):
     semantic: str
     essay: str
     max_essay_words: int
+    # Not used here: the frontend passes these two on to Send Essays.
+    investigator_email: NotRequired[str]
+    share_file_names: NotRequired[str]
 
 
 class NoInputs(TypedDict):
     pass
+
+
+class SendParameters(TypedDict):
+    label: str
+    investigator_email: str
+    share_file_names: str
 
 
 class DeleteParameters(TypedDict):
@@ -69,10 +80,10 @@ class RenameParameters(TypedDict):
     new_label: str
 
 
-def _yes_no() -> EnumParameterDescriptor:
+def _yes_no(default: str = "yes") -> EnumParameterDescriptor:
     return EnumParameterDescriptor(
         enum_vals=[EnumVal(key="yes", label="Yes"), EnumVal(key="no", label="No")],
-        default="yes",
+        default=default,
     )
 
 
@@ -97,6 +108,25 @@ def _max_essay_words() -> ParameterSchema:
     )
 
 
+def _safe_match_status() -> dict | None:
+    return SafeMatchClient(timeout=2).status()
+
+
+def _sharing_parameters() -> list[ParameterSchema]:
+    use = "Sent with essays, so that investigators with similar files can contact you. "
+    warning = status_warning(_safe_match_status()) or ""
+    return [
+        _text("investigator_email", "Investigator email", use + warning),
+        ParameterSchema(
+            key="share_file_names",
+            label="Share file names",
+            subtitle="Other investigators will see them. RescueBox cannot withdraw a "
+            "file name once it is sent",
+            value=_yes_no("no"),
+        ),
+    ]
+
+
 def ingest_task_schema() -> TaskSchema:
     hash_parameters = [
         ParameterSchema(key=key, label=label, subtitle=subtitle, value=_yes_no())
@@ -115,8 +145,14 @@ def ingest_task_schema() -> TaskSchema:
             _text("description", "Description", "Case details, survivor information"),
             *hash_parameters,
             _max_essay_words(),
+            *_sharing_parameters(),
         ],
     )
+
+
+def send_task_schema() -> TaskSchema:
+    label = _text("label", "Investigation label of the archive")
+    return TaskSchema(inputs=[], parameters=[label, *_sharing_parameters()])
 
 
 def delete_task_schema() -> TaskSchema:
@@ -180,7 +216,7 @@ def _ingest(
 
 def ingest_images(inputs: IngestInputs, parameters: IngestParameters) -> ResponseBody:
     folder = Path(inputs["input_dir"].path)
-    label = parameters["label"] or folder.name
+    label = parameters["label"].strip() or folder.name
     selected = _selected_hashes(parameters)
     with Session(engine) as session:
         if archive_store.find_archive(session, label) is not None:
@@ -197,7 +233,35 @@ def ingest_images(inputs: IngestInputs, parameters: IngestParameters) -> Respons
             int(parameters["max_essay_words"]),
         )
     message = f"Archive '{label}': {len(paths)} files."
+    # The frontend starts Send Essays only after a result with this title.
     return _text_result("Ingestion complete", message)
+
+
+def send_essays(inputs: NoInputs, parameters: SendParameters) -> ResponseBody:
+    label = parameters["label"].strip()
+    with Session(engine) as session:
+        archive = archive_store.find_archive(session, label)
+        if archive is None:
+            raise HTTPException(400, f"No archive has the label '{label}'.")
+        essays = archive_store.list_essays(session, archive)
+    if not essays:
+        raise HTTPException(400, f"Archive '{label}' has no essays to send.")
+    try:
+        message = essay_upload.send_essays(
+            SafeMatchClient(),
+            essays,
+            parameters["investigator_email"].strip(),
+            parameters["share_file_names"] == "yes",
+        )
+    except SafeMatchError as error:
+        raise HTTPException(503, f"Archive '{label}': {error}") from None
+    return _text_result("Essays sent", f"Archive '{label}': {message}")
+
+
+def safe_match_enabled() -> dict[str, bool]:
+    """Whether the intermediary has UMass credentials; UMass may still be down."""
+    status = _safe_match_status()
+    return {"enabled": status is not None and status["configured"]}
 
 
 def _text_result(title: str, message: str) -> ResponseBody:
@@ -254,7 +318,17 @@ def ingest_inputs_cli_parse(value: str) -> IngestInputs:
 
 
 def ingest_parameters_cli_parse(value: str) -> IngestParameters:
-    label, description, md5, pdq, semantic, essay, max_essay_words = value.split("|")
+    (
+        label,
+        description,
+        md5,
+        pdq,
+        semantic,
+        essay,
+        max_essay_words,
+        investigator_email,
+        share_file_names,
+    ) = value.split("|")
     return IngestParameters(
         label=label,
         description=description,
@@ -263,11 +337,22 @@ def ingest_parameters_cli_parse(value: str) -> IngestParameters:
         semantic=semantic,
         essay=essay,
         max_essay_words=int(max_essay_words),
+        investigator_email=investigator_email,
+        share_file_names=share_file_names,
     )
 
 
 def no_inputs_cli_parse(_value: str) -> NoInputs:
     return {}
+
+
+def send_parameters_cli_parse(value: str) -> SendParameters:
+    label, investigator_email, share_file_names = value.split("|")
+    return SendParameters(
+        label=label,
+        investigator_email=investigator_email,
+        share_file_names=share_file_names,
+    )
 
 
 def delete_parameters_cli_parse(value: str) -> DeleteParameters:

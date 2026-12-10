@@ -14,6 +14,10 @@ from image_matching.image_ingestion.tasks import (
     rename_archive,
     rename_parameters_cli_parse,
     rename_task_schema,
+    safe_match_enabled,
+    send_essays,
+    send_parameters_cli_parse,
+    send_task_schema,
 )
 from rb.lib.ml_service import MLService
 
@@ -39,7 +43,8 @@ server.add_ml_service(
     ),
     parameters_cli_parser=typer.Argument(
         parser=ingest_parameters_cli_parse,
-        help="label|description|md5|pdq|semantic|essay|max_essay_words (hashes yes|no)",
+        help="label|description|md5|pdq|semantic|essay|max_essay_words|"
+        "investigator_email|share_file_names (hashes and share_file_names yes|no)",
     ),
     short_title="Ingest Images",
     order=0,
@@ -70,7 +75,21 @@ server.add_ml_service(
     task_schema_func=rename_task_schema,
 )
 
+server.add_ml_service(
+    rule="/send_essays",
+    ml_function=send_essays,
+    inputs_cli_parser=typer.Argument(parser=no_inputs_cli_parse, help="Unused"),
+    parameters_cli_parser=typer.Argument(
+        parser=send_parameters_cli_parse,
+        help="label|investigator_email|share_file_names (yes|no)",
+    ),
+    short_title="Send Essays",
+    order=3,
+    task_schema_func=send_task_schema,
+)
+
 server.app.command(f"/{APP_NAME}/archive_labels")(archive_labels)
+server.app.command()(safe_match_enabled)  # unnamed: its route may return plain JSON
 
 app = server.app
 

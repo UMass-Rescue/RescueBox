@@ -6,6 +6,10 @@ import rb.lib.ollama  # noqa: F401
 from image_matching.hashing.privacy import redact_text
 
 DEFAULT_ESSAY_MODEL: Final[str] = "qwen3-vl:4b-instruct"
+# Sent to UMass, which replaces a stored essay only with a higher version. Raise it
+# when the model, prompt or redaction changes, and then store it with each essay:
+# essays already in the files table keep the version that wrote them (all 1 so far).
+ESSAY_VERSION: Final[int] = 1
 ESSAY_MAX_WORDS: Final[int] = 60
 ESSAY_MAX_CHARS: Final[int] = 350
 ESSAY_NUM_CTX: Final[int] = 8192
