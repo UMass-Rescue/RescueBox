@@ -268,6 +268,10 @@ class JobDB(BaseDatabase):
     async def get_job_by_uid(self, uid: str) -> JobRecord | None:
         return self.get_job_by_uid_sync(uid)
 
+    def get_job_in_any_case(self, uid: str) -> JobRecord | None:
+        """For background work, as the user may have switched cases since."""
+        return fetch_job_by_uid(self.connect(), uid, enforce_user_scope=False)
+
     async def get_all_jobs(self) -> list[dict[str, Any]]:
         conn = self.connect()
         _try_ensure_columns(conn)

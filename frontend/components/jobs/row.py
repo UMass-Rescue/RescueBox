@@ -31,6 +31,7 @@ def render_job_row(
     on_view: Callable | None = None,
     on_cancel: Callable | None = None,
     on_delete: Callable | None = None,
+    on_retry: Callable | None = None,
 ):
     """
     Render a job row in table format.
@@ -119,7 +120,7 @@ def render_job_row(
                 append_job_status_icon_and_label(status, job.get("statusText"))
 
             # Actions
-            with ui.row().classes("gap-2 w-48 shrink-0 flex-nowrap"):
+            with ui.row().classes("gap-2 w-64 shrink-0 flex-nowrap"):
                 if on_view:
                     ui.button(
                         "View",
@@ -140,3 +141,8 @@ def render_job_row(
                         on_click=lambda: on_delete(job["uid"]) if on_delete else None,
                     ).classes(_ROW_DELETE_BTN)
                     # logger.debug("Delete button added")
+
+                if status == "Failed" and on_retry:
+                    ui.button(
+                        "Retry", color=None, on_click=lambda: on_retry(job)
+                    ).classes(Design.BTN_PRIMARY_TIGHT)

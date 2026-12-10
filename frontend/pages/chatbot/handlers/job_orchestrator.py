@@ -21,6 +21,7 @@ from .base import BaseHandler, FormErrorHandler
 from .job_lifecycle_service import JobLifecycleService
 from .job_submit_params import JobSubmitParams
 from .pipeline import PipelineHandler
+from .send_essays import send_after_ingest
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +208,7 @@ class JobSubmissionOrchestrator(BaseHandler):
         )
 
         response_body = await core.submit_job(request_body, endpoint, job_id=job_id)
+        await send_after_ingest(endpoint, request_body, response_body, job_id)
 
         await self.lifecycle.complete_successful_submission(
             job_id=job_id,

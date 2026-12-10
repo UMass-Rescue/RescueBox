@@ -9,6 +9,8 @@ from frontend.components.shared import create_navbar
 from frontend.components.ui_exceptions import UI_RENDER_ERRORS
 from frontend.constants import SUCCESS_MESSAGES, UI_TITLES
 from frontend.database import JobStatus, get_job_db
+from frontend.pages.chatbot.handlers.send_essays import retry_send_essays
+from frontend.utils.image_archive_validation import SEND_ENDPOINT
 from frontend.utils.job_progress import mirror_running_jobs
 from frontend.utils import (
     apply_saved_theme,
@@ -67,7 +69,7 @@ class JobsPage:
                 ui.label("Plugin").classes("flex-1 min-w-0")
                 ui.label("Time").classes("w-64 shrink-0")
                 ui.label("Status").classes("w-32 shrink-0")
-                ui.label("Actions").classes("w-48 shrink-0")
+                ui.label("Actions").classes("w-64 shrink-0")
 
             groups = partition_jobs_by_pipeline(self.jobs)
             for group in groups:
@@ -98,6 +100,9 @@ class JobsPage:
                         on_view=lambda uid=jf["uid"]: ui.navigate.to(f"/jobs/{uid}"),
                         on_cancel=self.cancel_job,
                         on_delete=self.delete_job,
+                        on_retry=(
+                            self.retry_send if jf["endpoint"] == SEND_ENDPOINT else None
+                        ),
                     )
 
     async def cancel_job(self, job_id: str):
@@ -109,6 +114,16 @@ class JobsPage:
             await self.load_jobs()
         except UI_RENDER_ERRORS as e:
             await handle_api_error(e, f"Error canceling job {job_id}")
+
+    async def retry_send(self, job: dict):
+        try:
+            if await retry_send_essays(job):
+                show_success_to_user("Sending the essays again")
+            else:
+                show_error_to_user("Could not start the job")
+            await self.load_jobs()
+        except UI_RENDER_ERRORS as e:
+            await handle_api_error(e, f"Error retrying job {job['uid']}")
 
     async def delete_job(self, job_id: str):
         try:

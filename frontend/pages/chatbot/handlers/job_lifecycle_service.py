@@ -22,6 +22,7 @@ class JobLifecycleService:
         task_schema: Any,
         *,
         pipeline_total_steps: int | None,
+        user_id: str | None = None,
         **db_kwargs: Any,
     ) -> str | None:
         try:
@@ -29,7 +30,7 @@ class JobLifecycleService:
                 request_body,
                 endpoint,
                 task_schema,
-                user_id=get_user_id_for_jobs(),
+                user_id=user_id or get_user_id_for_jobs(),
                 pipeline_total_steps=pipeline_total_steps,
                 **db_kwargs,
             )

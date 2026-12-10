@@ -253,7 +253,8 @@ class ToolRegistry:
         "11": {
             "name": "Image Archive Management",
             "endpoint": "image_matching/ingest_images",
-            "desc": "Ingest images into archives, or delete and rename archives",
+            "desc": "Ingest images into archives, send their essays, or delete and "
+            "rename archives",
         },
     }
 
@@ -264,6 +265,11 @@ class ToolRegistry:
                 "name": "Ingest Images",
                 "endpoint": "image_matching/ingest_images",
                 "desc": "Hash a folder of images into a new archive",
+            },
+            {
+                "name": "Send Essays",
+                "endpoint": "image_matching/send_essays",
+                "desc": "Send an archive's essays to UMass Safe Matching",
             },
             {
                 "name": "Delete Archive",
