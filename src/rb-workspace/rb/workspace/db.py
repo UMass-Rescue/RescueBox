@@ -208,6 +208,37 @@ ALTER TABLE review_sessions ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 
 ALTER TABLE review_sessions ADD COLUMN IF NOT EXISTS options jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE verdicts ADD COLUMN IF NOT EXISTS basis jsonb;
 ALTER TABLE verdict_history ADD COLUMN IF NOT EXISTS basis jsonb;
+-- Guided workflows: saved progress, and lists of known or reported file hashes.
+CREATE TABLE IF NOT EXISTS guides (
+  id serial PRIMARY KEY,
+  workflow text NOT NULL,
+  case_id int NOT NULL REFERENCES cases ON DELETE CASCADE,
+  step text NOT NULL,                       -- the step last worked on
+  done jsonb NOT NULL DEFAULT '{}',         -- step -> when it was marked done
+  state jsonb NOT NULL DEFAULT '{}',        -- choices made in the steps (archives, jobs, tags, notes)
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);
+-- "Review a seized computer or drive" and "Review a seized phone" became one workflow; keep the progress made in either.
+UPDATE guides SET workflow = 'device', step = CASE step WHEN 'transcribe' THEN 'process' ELSE step END,
+  done = jsonb_strip_nulls((done - 'transcribe' - 'where') || jsonb_build_object('process', done->'transcribe', 'known', done->'review'))
+  WHERE workflow = 'phone';
+UPDATE guides SET workflow = 'device', done = done - 'where' WHERE workflow = 'computer';
+CREATE TABLE IF NOT EXISTS hash_sets (
+  id serial PRIMARY KEY,
+  name text UNIQUE NOT NULL,
+  purpose text NOT NULL,                    -- known | reported
+  case_id int REFERENCES cases ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS hash_set_items (
+  set_id int REFERENCES hash_sets ON DELETE CASCADE,
+  hash text NOT NULL,                       -- lower-case hex MD5, SHA-1 or SHA-256
+  PRIMARY KEY (set_id, hash)
+);
+CREATE INDEX IF NOT EXISTS hash_set_items_hash ON hash_set_items(hash);
 CREATE INDEX IF NOT EXISTS file_lineage_derived ON file_lineage(derived_sha256);
 CREATE INDEX IF NOT EXISTS file_lineage_source ON file_lineage(source_sha256);
 """

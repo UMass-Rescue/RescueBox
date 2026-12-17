@@ -20,6 +20,27 @@ spike/stop_spike.sh
   (essay hashes), `moondream` (Describe Images) and `gemma3:1b` (Summarize).
 * To start over: `spike/reset_spike.sh` (asks first; drops `rescuebox_spike` and deletes `~/.rescuebox/spike`).
 
+## Guided workflows
+
+The first screen (`/`) asks *What do you need to do?* and offers six guided workflows, plus **Open workspace** (top right) for a
+manual review with every tool (`/workspace`, the numbered sections below). Unfinished workflows are listed under *Pick up
+where you left off*; finished ones are under **Completed tasks**, where they can be opened and changed again.
+
+* A workflow is a preset path over the same cases, archives, jobs, tags and verdicts, so *Open in the workspace* shows the
+  same work, and a case can have several workflows. Only the progress (step, choices, notes) is stored, in the `guides` table.
+* Steps are defined in `frontend/workspace/guides_def.py`, drawn by `pages_guided.py`, and end in an HTML report without
+  images (`guide_report.py`). A report names only its own case's archives, except files tagged in a search across cases and archives the investigator chose to look in.
+* No plugin was added. New pieces that use what RescueBox already computes: lists of known or reported hashes
+  (`hash_sets.py`), matching a set of files against others, listing the
+  closest matches to a picture, and finding warning signs in text (`guided_tools.py`), and photo
+  details and contact details (`guides.py`).
+* Steps that find files open them in Review (`review_button` in `pages_guided.py`, `POST /review/results`). Review shows why each file is there, next to the
+  picture it matched, and offers bulk tagging; **Back to your steps** returns to the step. A tag on a transcript goes to its recording.
+* Known files are filtered out of the review but still counted. Every automatic result is labeled *A lead, not proof*.
+* Steps say what RescueBox can't do yet: video stills, a phone's messages by person, telling AI-generated from edited,
+  reading words in pictures, and searching other computers.
+* Confirming authority to view the files locks the later steps of that workflow only. The workspace doesn't check it.
+
 ## Standalone macOS app (internal sharing)
 
 `spike/mac/build_mac.sh` builds `spike/mac/dist/RescueBox.app` and `RescueBox-spike.dmg` (Apple Silicon, unsigned).
@@ -43,6 +64,9 @@ user's Mac:
   To run the same launcher from source: `source spike/env.sh && $RB_PY spike/mac/rescuebox_app.py`.
 
 ## Demo script (≈ 10 minutes with the bundled fixtures)
+
+For the guided version, start a workflow on the first screen and point it at the same folders. For the manual version, click
+**Open workspace**:
 
 1. **Cases** → New case `case123`, investigator `mike` → the header chip shows *Case: case123*.
 2. **Import** → Folder `src-tauri/demo/image-matching` as `laptop-photos` (MD5, PDQ, Semantic on);
@@ -88,6 +112,7 @@ user's Mac:
 | Near-duplicates | in-memory union-find at review time | kNN edges + HNSW (P4) |
 | UFDR | members extracted to the cache at import | streaming + capped LRU cache (P1) |
 | Frontend | separate NiceGUI app (`frontend/workspace`) on :8090 | replaces the current shell (P1) |
+| Guided workflows | word lists and similar phrases for warning signs; HTML report; known-hash lists are exact matches only | not planned yet |
 | Packaging | unsigned macOS app (`spike/mac`), bundled Postgres via `pgserver` | P6 |
 
 ## Tests

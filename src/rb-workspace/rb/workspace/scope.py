@@ -30,6 +30,14 @@ def scope_archives(scope: dict) -> list[dict]:
             "JOIN file_tags ft ON ft.sha256 = af.sha256 WHERE ft.tag_id = :t ORDER BY a.id",
             t=scope["id"],
         )
+    if kind == "all":  # every archive on this computer, optionally without those of one case, or only the ones named
+        rows = q(
+            "SELECT * FROM archives WHERE status <> 'deleting' AND id NOT IN "
+            "(SELECT archive_id FROM case_archives WHERE case_id = :c) ORDER BY coalesce(parent_archive_id, id), id",
+            c=scope.get("exclude_case") or 0,
+        )
+        narrow = scope.get("archives")
+        return rows if narrow is None else [r for r in rows if r["id"] in narrow or r["parent_archive_id"] in narrow]
     raise ValueError(f"bad scope kind {kind}")
 
 
@@ -72,6 +80,11 @@ def describe(scope: dict) -> str:
     if kind == "archive":
         a = q1("SELECT label FROM archives WHERE id=:i", i=scope["id"])
         return f"data archive '{a['label'] if a else scope['id']}'"
+    if kind == "all" and scope.get("archives"):
+        labels = [r["label"] for r in q("SELECT label FROM archives WHERE id = ANY(:i) ORDER BY id", i=list(scope["archives"]))]
+        return ", ".join(labels) if 0 < len(labels) <= 2 else f"{len(scope['archives'])} archives"
+    if kind == "all":
+        return "all other cases" if scope.get("exclude_case") else "all cases"
     t = q1("SELECT name FROM tags WHERE id=:i", i=scope["id"])
     return f"tag '{t['name'] if t else scope['id']}'"
 

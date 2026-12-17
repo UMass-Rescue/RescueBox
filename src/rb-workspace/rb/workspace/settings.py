@@ -12,6 +12,7 @@ DEFAULTS: dict[str, tuple[Any, str, str, str]] = {
     "reviewer_name": ("", "Reviewer name", "General", "Stamped on verdicts."),
     "blur_default": (True, "Blur + greyscale thumbnails by default", "General", "Exposure control."),
     "blur_text_default": (False, "Blur text in text review by default", "General", "Exposure control for disturbing chats or documents."),
+    "break_minutes": (45, "Suggest a break after this many minutes of reviewing (0 = never)", "General", "Guided workflows and Review."),
     "export_dir": (str(EXPORT_DIR), "Default export folder", "Storage", ""),
     "import_defaults": (
         {"md5": True, "pdq": True, "semantic": True, "private": False, "essay": False},

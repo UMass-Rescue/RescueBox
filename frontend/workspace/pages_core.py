@@ -22,9 +22,9 @@ SECTIONS = [  # (name, href, icon, description, is a numbered workflow step)
 ]
 
 
-@ui.page("/")
+@ui.page("/workspace")
 async def home() -> None:
-    col = await frame("", "RescueBox", "Proposed workflow — spike of the Investigation Workflow Rework milestone.")
+    col = await frame("", "Workspace", "Every tool, on any case, archive or tag, in any order.")
     cases = await api.get("/cases")
     archives = await api.get("/archives")
     jobs = await api.get("/jobs", limit=5)
@@ -506,7 +506,7 @@ async def import_page() -> None:
             case_opts = {0: "— none —", **{c["id"]: c["case_number"] for c in cases}}
             add_case = ui.select(case_opts, value=active_case_id() or 0, label="Add to case (optional)").props("outlined").classes("w-96 mt-3")
             with ui.row().classes("mt-3 gap-2"):
-                ui.button("Cancel", on_click=lambda: ui.navigate.to("/")).props("outline")
+                ui.button("Cancel", on_click=lambda: ui.navigate.to("/workspace")).props("outline")
                 ui.button("Submit job", on_click=lambda: submit()).classes("rb-primary")
 
     def refresh_eta():

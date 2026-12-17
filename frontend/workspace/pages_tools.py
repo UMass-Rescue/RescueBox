@@ -293,6 +293,9 @@ async def investigate_tool(key: str, archive: int | None = None, tag: int | None
 async def results_page(job_id: int):
     """Old address for a run's matches: runs now open on their tool page."""
     j = await api.get(f"/jobs/{job_id}")
+    guide = (j.get("params") or {}).get("guide")
+    if guide:
+        return RedirectResponse(f"/guide/{guide['id']}?step={guide['step']}")
     if j.get("type") == "tool" and j.get("tool_key"):
         return RedirectResponse(f"/investigate/{j['tool_key']}?job={job_id}")
     col = await frame("investigate", j["title"], (j.get("result_summary") or {}).get("message"))

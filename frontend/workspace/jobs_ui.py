@@ -60,6 +60,12 @@ def job_actions(j: dict) -> list[tuple[str, str, Callable[[], Any]]]:
     s = j.get("result_summary") or {}
     t = j["type"]
     go = ui.navigate.to
+    guide = (j.get("params") or {}).get("guide")
+    if guide:  # started from a guided workflow: lead back to that step
+        acts = [("Back to your steps", "route", lambda: go(f"/guide/{guide['id']}?step={guide['step']}"))]
+        if t == "export" and s.get("path"):
+            acts.append(("Open folder", "folder_open", lambda: open_folder(s["path"])))
+        return acts
     if t == "tool":
         return [("Open results", "grid_view", lambda: go(f"/investigate/{j['tool_key']}?job={j['id']}"))]
     if t == "review_prepare" and s.get("session_id"):

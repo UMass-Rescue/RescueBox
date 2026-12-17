@@ -121,8 +121,8 @@ def detect_faces(paths: list[Path], min_conf: float) -> dict[str, list[dict]]:
         separate_detections=True,
     )
     res: dict[str, list[dict]] = {str(p): [] for p in paths}
-    if not ok:
-        raise RuntimeError("face detection failed")
+    if not ok and out:  # (False, [error]); (False, []) only means that no picture has a face
+        raise RuntimeError(f"face detection failed: {out[0]}")
     for per_image in out:
         for det in per_image or []:
             if float(det.get("confidence", 0)) >= min_conf:

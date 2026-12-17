@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 # Import job handlers so they register.
-from rb.workspace import deletion, exporters, importer, review, tools, transforms  # noqa: F401
+from rb.workspace import deletion, exporters, guide_report, guided_tools, importer, review, tools, transforms  # noqa: F401
 from rb.workspace.api import router
 from rb.workspace.db import init_schema
 from rb.workspace.jobs import start_runner

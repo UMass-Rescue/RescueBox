@@ -9,11 +9,11 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
-from rb.workspace import deletion, features, importer, jobs, review, settings, texts
+from rb.workspace import deletion, features, guided_tools, guides, hash_sets, importer, jobs, review, settings, texts
 from rb.workspace.config import thumb_path, work_path
 from rb.workspace.db import q, q1, x
 from rb.workspace.exporters import EXPORTERS
-from rb.workspace.scope import content_path, describe, summary
+from rb.workspace.scope import content_path, describe, scope_archives, summary
 from rb.workspace.tools import TOOLS
 from rb.workspace.transforms import TRANSFORMS
 from rb.workspace import transforms as transforms_mod
@@ -86,7 +86,10 @@ def patch_case(cid: int, body: dict = Body(...)) -> dict:
     if "case_number" in body:
         if q1("SELECT 1 FROM cases WHERE case_number=:n AND id<>:c", n=body["case_number"], c=cid):
             raise HTTPException(409, "case number taken")
+        was = q1("SELECT case_number FROM cases WHERE id=:c", c=cid)
         x("UPDATE cases SET case_number=:n WHERE id=:c", n=body["case_number"], c=cid)
+        if was:
+            guides.relabel([r["archive_id"] for r in q("SELECT archive_id FROM case_archives WHERE case_id=:c", c=cid)], was["case_number"], body["case_number"])
     if "investigators" in body:
         x("UPDATE cases SET investigators=:n WHERE id=:c", n=body["investigators"], c=cid)
     return get_case(cid)
@@ -202,7 +205,8 @@ def start_import(body: dict = Body(...)) -> dict:
         aid = importer.create_archive(kind, path, label, body.get("description") or "", body.get("options") or {}, body.get("case_id"))
     except ValueError as e:
         raise _err(e) from e
-    jid = jobs.submit("import", f"Import '{label}'", {"archive_id": aid}, case_id=body.get("case_id"))
+    params = {"archive_id": aid, **({"guide": body["guide"]} if body.get("guide") else {})}
+    jid = jobs.submit("import", f"Import '{label}'", params, case_id=body.get("case_id"))
     return {"archive_id": aid, "job_id": jid, "label": label}
 
 
@@ -255,12 +259,14 @@ TEXT_LIMIT = 100_000  # characters of each text sent to the reader
 
 
 @router.get("/files/{sha}")
-def file_detail(sha: str, case_id: int | None = None, with_text: bool = False) -> dict:
+def file_detail(sha: str, case_id: int | None = None, with_text: bool = False, only_case: bool = False) -> dict:
+    """only_case: leave out archives that aren't in the case (guided workflows), so other cases are never named."""
     f = q1("SELECT * FROM files WHERE sha256=:s", s=sha)
     if not f:
         raise HTTPException(404)
     f["copies"] = q(
-        "SELECT a.id AS archive_id, a.label, a.kind, a.device_name, af.rel_path, af.device_path, af.deleted_state, af.mtime "
+        "SELECT a.id AS archive_id, a.label, a.kind, a.device_name, af.rel_path, af.device_path, af.deleted_state, af.mtime, "
+        "(SELECT string_agg(c.case_number, ', ' ORDER BY c.case_number) FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS cases "
         "FROM archive_files af JOIN archives a ON a.id=af.archive_id WHERE af.sha256=:s ORDER BY af.id",
         s=sha,
     )
@@ -270,13 +276,24 @@ def file_detail(sha: str, case_id: int | None = None, with_text: bool = False) -
     f["pdq"] = {"hex": format(int(pdq["b"], 2), "064x"), "quality": pdq["quality"]} if pdq else None
     f["faces"] = q1("SELECT count(*) AS n FROM face_detections WHERE sha256=:s", s=sha)["n"]  # type: ignore[index]
     f["derived_from"] = q(
-        "SELECT l.source_sha256, l.transform_key, l.model, a.label FROM file_lineage l JOIN archives a ON a.id=l.derived_archive_id WHERE l.derived_sha256=:s", s=sha
+        "SELECT a.id AS archive_id, l.source_sha256, l.transform_key, l.model, a.label FROM file_lineage l JOIN archives a ON a.id=l.derived_archive_id WHERE l.derived_sha256=:s", s=sha
     )
     f["derivatives"] = q(
-        "SELECT l.derived_sha256, l.transform_key, l.model, a.label FROM file_lineage l JOIN archives a ON a.id=l.derived_archive_id WHERE l.source_sha256=:s", s=sha
+        "SELECT a.id AS archive_id, l.derived_sha256, l.transform_key, l.model, a.label FROM file_lineage l JOIN archives a ON a.id=l.derived_archive_id WHERE l.source_sha256=:s", s=sha
     )
+    if only_case and case_id:
+        mine = {r["archive_id"] for r in q("SELECT archive_id FROM case_archives WHERE case_id=:c", c=case_id)}
+        for k in ("copies", "derived_from", "derivatives"):
+            f[k] = [r for r in f[k] if r["archive_id"] in mine]
+        for r in f["copies"]:
+            r.pop("cases")
+    f["metadata"] = guides.photo_metadata(sha) if f["media_kind"] == "image" else {}
     # The texts this file can be read through (its own text, then generated ones), best first.
     f["texts"] = texts.texts_for([sha])[sha]
+    if only_case and case_id:
+        for t in f["texts"]:
+            if t.get("archive_id") not in mine:
+                t["archive"] = None
     for t in f["texts"]:
         t["mono"] = (t.get("ext") or "").lower() in texts.MONO_EXT
         if with_text:
@@ -324,7 +341,7 @@ def scope_summary(scope: dict = Body(...)) -> dict:
 # --- tools / transforms / plans -----------------------------------------------
 @router.get("/tools")
 def list_tools() -> list[dict]:
-    return [{"key": t.key, "title": t.title, "summary": t.summary, "fields": t.fields, "kinds": t.kinds, **t.extra} for t in TOOLS.values()]
+    return [{"key": t.key, "title": t.title, "summary": t.summary, "fields": t.fields, "kinds": t.kinds, **t.extra} for t in TOOLS.values() if t.section != "guided"]
 
 
 @router.post("/tools/{key}/plan")
@@ -376,6 +393,8 @@ def create_job(body: dict = Body(...)) -> dict:
         key = ex.key
     else:
         raise HTTPException(422, f"unknown job type {t}")
+    if body.get("guide"):  # started from a guided workflow: {"id", "step"}, so the finished job leads back to it
+        params["guide"] = body["guide"]
     return {"job_id": jobs.submit(t, title, params, scope=scope, case_id=case_id, tool_key=key)}
 
 
@@ -432,12 +451,25 @@ def review_job_output(jid: int, body: dict = Body(default={})) -> dict:
 
 @router.get("/jobs/{jid}/results")
 def job_results(jid: int, offset: int = 0, limit: int = 200) -> dict:
+    job = q1("SELECT scope FROM jobs WHERE id=:j", j=jid) or {}
+    # the same content may be in several cases: name the archive this job searched
+    searched = [a["id"] for a in scope_archives(job["scope"])] if (job.get("scope") or {}).get("kind") else []
     rows = q(
-        "SELECT r.*, f.media_kind, f.ext, (SELECT a.label FROM archive_files af JOIN archives a ON a.id=af.archive_id WHERE af.sha256=r.sha256 ORDER BY af.id LIMIT 1) AS archive, "
-        "(SELECT af.rel_path FROM archive_files af WHERE af.sha256=r.sha256 ORDER BY af.id LIMIT 1) AS rel_path "
-        "FROM job_results r JOIN files f ON f.sha256=r.sha256 WHERE r.job_id=:j ORDER BY r.rank OFFSET :o LIMIT :l",
-        j=jid, o=offset, l=limit,
+        "SELECT r.*, f.media_kind, f.ext, w.label AS archive, w.rel_path FROM job_results r JOIN files f ON f.sha256=r.sha256 "
+        "LEFT JOIN LATERAL (SELECT a.label, af.rel_path FROM archive_files af JOIN archives a ON a.id=af.archive_id WHERE af.sha256=r.sha256 "
+        "ORDER BY (a.id = ANY(:s)) DESC, af.id LIMIT 1) w ON true WHERE r.job_id=:j ORDER BY r.rank OFFSET :o LIMIT :l",
+        s=searched, j=jid, o=offset, l=limit,
     )
+    # a transcript or extracted text counts toward the original file: tags go there
+    roots = texts.roots([r["sha256"] for r in rows if r["media_kind"] == "text"])
+    for r in rows:
+        r["evidence"] = (roots.get(r["sha256"]) or [r["sha256"]])[0]
+    tags: dict[str, list[str]] = {}
+    for r in q("SELECT ft.sha256, t.name FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.sha256 = ANY(:s) ORDER BY t.name",
+               s=[r["evidence"] for r in rows]):
+        tags.setdefault(r["sha256"], []).append(r["name"])
+    for r in rows:
+        r["tags"] = tags.get(r["evidence"], [])
     total = q1("SELECT count(*) AS n FROM job_results WHERE job_id=:j", j=jid)["n"]  # type: ignore[index]
     return {"total": total, "rows": rows}
 
@@ -446,6 +478,13 @@ def job_results(jid: int, offset: int = 0, limit: int = 200) -> dict:
 @router.get("/tags")
 def list_tags() -> list[dict]:
     return q("SELECT t.*, (SELECT count(*) FROM file_tags ft WHERE ft.tag_id=t.id) AS n_files FROM tags t ORDER BY t.name")
+
+
+@router.get("/tags/files")
+def tags_with_files(ids: str) -> list[dict]:
+    """These tags with the files they're on; a tag without files is left out."""
+    return q("SELECT t.id, t.name, count(*) AS n_files, array_agg(ft.sha256) AS files FROM tags t JOIN file_tags ft ON ft.tag_id = t.id "
+             "WHERE t.id = ANY(:i) GROUP BY t.id, t.name ORDER BY t.name", i=[int(i) for i in ids.split(",") if i])
 
 
 @router.post("/tags")
@@ -515,15 +554,25 @@ def review_session(body: dict = Body(...)) -> dict:
     return {"session_id": review.create_session(scope, filters, stack, mode, textless)}
 
 
+@router.post("/review/results")
+def review_results(body: dict = Body(...)) -> dict:
+    """Open what a search found, or a list of files, in Review."""
+    mode, _ = _mode(body)
+    try:
+        return {"session_id": review.session_for_results(int(body["case_id"]), body.get("job_id"), body.get("shas"), mode, bool(body.get("verdicts", True)), body.get("options"))}
+    except KeyError as e:
+        raise _err(e) from e
+
+
 def _csv(value: str | None, cast=str) -> list | None:
     """Absent = no filter (None); present but empty = nothing selected ([])."""
     return None if value is None else [cast(v) for v in value.split(",") if v]
 
 
 @router.get("/review/sessions/{sid}")
-def review_items(sid: int, status: str = "all", archives: str | None = None, vias: str | None = None) -> dict:
+def review_items(sid: int, status: str = "all", archives: str | None = None, vias: str | None = None, only_case: bool = False, tucked: bool = False) -> dict:
     try:
-        return review.session_items(sid, status, _csv(archives, int), _csv(vias))
+        return review.session_items(sid, status, _csv(archives, int), _csv(vias), only_case, tucked)
     except KeyError as e:
         raise _err(e) from e
 
@@ -543,10 +592,108 @@ def delete_verdict(case_id: int, sha256: str) -> dict:
     return {"ok": True}
 
 
+# --- guided workflows -----------------------------------------------------------
+@router.get("/guides")
+def list_guides(open_only: bool = True) -> list[dict]:
+    return guides.listing(open_only)
+
+
+@router.post("/guides")
+def create_guide(body: dict = Body(...)) -> dict:
+    try:
+        return guides.create(body["workflow"], int(body["case_id"]), body["step"])
+    except ValueError as e:
+        raise _err(e) from e
+
+
+@router.get("/guides/{gid}")
+def get_guide(gid: int) -> dict:
+    try:
+        return guides.get(gid)
+    except KeyError as e:
+        raise _err(e) from e
+
+
+@router.patch("/guides/{gid}")
+def patch_guide(gid: int, body: dict = Body(...)) -> dict:
+    try:
+        return guides.update(gid, body.get("step"), body.get("done"), body.get("state"), body.get("finished"))
+    except KeyError as e:
+        raise _err(e) from e
+
+
+@router.post("/guides/{gid}/case")
+def change_guide_case(gid: int, body: dict = Body(...)) -> dict:
+    try:
+        return guides.change_case(gid, int(body["case_id"]), body["step"], bool(body.get("move_files")))
+    except KeyError as e:
+        raise _err(e) from e
+
+
+@router.delete("/guides/{gid}")
+def delete_guide(gid: int) -> dict:
+    """Forget a workflow's progress. The case, its archives, tags and verdicts stay."""
+    guides.delete(gid)
+    return {"ok": True}
+
+
+@router.post("/cases/{cid}/facts")
+def case_facts(cid: int, body: dict = Body(default={})) -> dict:
+    return guides.facts(cid, body.get("archives"))
+
+
+@router.post("/cases/{cid}/files")
+def case_files(cid: int, body: dict = Body(default={})) -> list[dict]:
+    keys = ("categories", "known", "tag_id", "archives", "shas", "kinds")
+    return guides.files(cid, **{k: body[k] for k in keys if body.get(k) is not None})
+
+
+@router.post("/cases/{cid}/details")
+def case_details(cid: int, body: dict = Body(default={})) -> list[dict]:
+    return guides.details(cid, body.get("archives"))
+
+
+@router.post("/query-image")
+def query_image(body: dict = Body(...)) -> dict:
+    try:
+        return guides.query_image(body.get("path") or "")
+    except (ValueError, OSError) as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.get("/jobs/{jid}/matches")
+def job_matches(jid: int, case_id: int) -> list[dict]:
+    return guides.closest_matches(jid, case_id)
+
+
+@router.get("/signs")
+def list_signs() -> dict[str, str]:
+    return {k: v[0] for k, v in guided_tools.SIGNS.items()}
+
+
+@router.get("/hash-sets")
+def list_hash_sets(purpose: str | None = None) -> list[dict]:
+    return hash_sets.listing(purpose)
+
+
+@router.post("/hash-sets")
+def load_hash_set(body: dict = Body(...)) -> dict:
+    try:
+        return hash_sets.load(body.get("name") or "", body.get("purpose") or "known", body.get("path"), body.get("text"), body.get("case_id"))
+    except (ValueError, OSError) as e:
+        raise _err(e) from e
+
+
+@router.delete("/hash-sets/{sid}")
+def delete_hash_set(sid: int) -> dict:
+    hash_sets.delete(sid)
+    return {"ok": True}
+
+
 # --- export / settings / fs ----------------------------------------------------------
 @router.get("/exporters")
 def list_exporters() -> list[dict]:
-    return [{"key": e.key, "title": e.title, "summary": e.summary, "scopes": e.scopes, "options": e.options} for e in EXPORTERS.values()]
+    return [{"key": e.key, "title": e.title, "summary": e.summary, "scopes": e.scopes, "options": e.options} for e in EXPORTERS.values() if not e.hidden]
 
 
 @router.get("/settings")

@@ -28,6 +28,7 @@ class Exporter:
     scopes: tuple[str, ...]
     options: list[dict]
     run: Callable[[JobContext, dict, Path, dict], dict]
+    hidden: bool = False  # run by a guided workflow, not offered on the Export page
 
 
 def _stamp() -> str:

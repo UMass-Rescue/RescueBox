@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 
 from nicegui import app, ui
@@ -11,6 +12,7 @@ from frontend.workspace import client as api
 MAROON = "#881c1c"
 
 NAV = [
+    ("Guides", "/"),
     ("Cases", "/cases"),
     ("Archives", "/archives"),
     ("Import", "/import"),
@@ -31,8 +33,12 @@ body {{ background: #f8fafc; }}
 .rb-nav a.active {{ border-bottom: 2px solid white; border-radius: 0; }}
 .rb-card {{ background: white; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }}
 .rb-blur img, img.rb-blur, .rb-blur video {{ filter: blur(14px) grayscale(1); transition: filter .2s; }}
+.rb-back {{ position: sticky; top: 64px; z-index: 5; box-shadow: 0 0 0 8px #f8fafc; }}
 .rb-tile {{ position: relative; border-radius: 10px; overflow: hidden; background: #e2e8f0; cursor: pointer; }}
 .rb-tile img {{ width: 100%; height: 150px; object-fit: cover; display: block; }}
+.rb-tile .why {{ position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 7px; font-size: 11px; line-height: 1.25; color: white; background: rgba(15,23,42,.72); }}
+.rb-tile .pick {{ position: absolute; top: 4px; right: 4px; background: rgba(255,255,255,.9); border-radius: 6px; }}
+.rb-tile.picks .rb-badge {{ right: 34px; }}
 .rb-tile.sel {{ outline: 3px solid {MAROON}; }}
 .rb-tile.cur {{ outline: 3px solid #2563eb; }}
 .rb-badge {{ position: absolute; top: 6px; right: 6px; background: rgba(15,23,42,.8); color: white; font-size: 12px; padding: 1px 7px; border-radius: 999px; }}
@@ -94,6 +100,8 @@ async def active_case() -> dict | None:
     except api.ApiError:
         set_active_case(None)  # unknown ids reset to "No case"
         return None
+    except Exception:  # noqa: BLE001  the server isn't answering; keep the open case for when it does
+        return None
 
 
 @contextmanager
@@ -101,8 +109,12 @@ def _noop():
     yield
 
 
-async def frame(active: str = "", title: str | None = None, subtitle: str | None = None):
-    """Render the header; returns the main content column (use as a context manager)."""
+async def frame(active: str = "", title: str | None = None, subtitle: str | None = None, guided: bool = False, nav: bool = True):
+    """Render the header; returns the main content column (use as a context manager).
+
+    guided: the start screen and guided workflows show a plain header, with one way into the workspace and its sections.
+    nav: False leaves out that header's links (the start screen has its own button for the workspace).
+    """
     ui.add_head_html(CSS)
     ui.colors(primary=MAROON)
     case = await active_case()
@@ -112,26 +124,14 @@ async def frame(active: str = "", title: str | None = None, subtitle: str | None
         cases = []
     with ui.header().classes("rb-header items-center px-4 py-2 gap-4"):
         raw('<img src="/icons/logo.png" style="height:40px">').on("click", lambda: ui.navigate.to("/")).classes("cursor-pointer")
-        chip = f"Case: {case['case_number']}" if case else "No case"
-        with ui.button(chip + " ▾").props("flat dense no-caps").classes(
-            "bg-black/20 text-white px-3 rounded-lg border border-white/20"
-        ):
-            with ui.menu():
-                for c in cases:
-                    def _open(c=c):
-                        set_active_case(c["id"])
-                        ui.navigate.reload()
-                    ui.menu_item(f"Open {c['case_number']}", _open)
-                if case:
-                    ui.menu_item("Case page", lambda: ui.navigate.to(f"/cases/{case['id']}"))
-                    ui.menu_item("Close case", lambda: (set_active_case(None), ui.navigate.reload()))
-                ui.separator()
-                ui.menu_item("New case…", lambda: ui.navigate.to("/cases?new=1"))
-        ui.space()
-        with ui.row().classes("rb-nav items-center gap-1"):
-            for label, href in NAV:
-                cls = "active" if label.lower() == active else ""
-                raw(f'<a class="{cls}" href="{href}">{label}</a>')
+        if guided:
+            ui.label("RescueBox").classes("text-white text-lg font-bold")
+            ui.space()
+            if nav:
+                with ui.row().classes("rb-nav items-center gap-1"):
+                    raw('<a href="/">Home</a><a href="/workspace">Workspace</a>')
+        else:
+            _workspace_header(active, case, cases)
         from frontend.workspace.jobs_ui import header_widgets  # noqa: PLC0415 — jobs_ui imports this module
 
         header_widgets()  # "N jobs running" + completion notifications
@@ -147,6 +147,30 @@ async def frame(active: str = "", title: str | None = None, subtitle: str | None
         if subtitle:
             ui.label(subtitle).classes("text-lg rb-muted -mt-3")
     return col
+
+
+def _workspace_header(active: str, case: dict | None, cases: list[dict]) -> None:
+    """Case menu and the links to every section."""
+    chip = f"Case: {case['case_number']}" if case else "No case"
+    with ui.button(chip + " ▾").props("flat dense no-caps").classes(
+        "bg-black/20 text-white px-3 rounded-lg border border-white/20"
+    ):
+        with ui.menu():
+            for c in cases:
+                def _open(c=c):
+                    set_active_case(c["id"])
+                    ui.navigate.reload()
+                ui.menu_item(f"Open {c['case_number']}", _open)
+            if case:
+                ui.menu_item("Case page", lambda: ui.navigate.to(f"/cases/{case['id']}"))
+                ui.menu_item("Close case", lambda: (set_active_case(None), ui.navigate.reload()))
+            ui.separator()
+            ui.menu_item("New case…", lambda: ui.navigate.to("/cases?new=1"))
+    ui.space()
+    with ui.row().classes("rb-nav items-center gap-1"):
+        for label, href in NAV:
+            cls = "active" if label.lower() == active else ""
+            raw(f'<a class="{cls}" href="{href}">{label}</a>')
 
 
 def card():
@@ -181,3 +205,34 @@ def page_dialog() -> ui.dialog:
     """
     with ui.context.client.layout:
         return ui.dialog()
+
+
+BREAK_GAP_S = 600  # away this long counts as a break
+
+
+def break_reminder(minutes: int) -> None:
+    """Suggest a break after `minutes` of reviewing without one (Settings; 0 = never). The time carries over between pages."""
+    if minutes <= 0:
+        return
+
+    def check() -> None:
+        if not ui.context.client.has_socket_connection:
+            return
+        u, now = app.storage.user, time.time()
+        if now - u.get("viewing_last", 0) > BREAK_GAP_S:
+            u["viewing_since"] = now
+        u["viewing_last"] = now
+        if now - u.get("viewing_since", now) < minutes * 60:
+            return
+        u["viewing_since"] = now
+        with page_dialog() as dlg, ui.card().classes("w-[460px]"):
+            ui.label("Time for a break?").classes("text-xl font-bold")
+            ui.label(f"You've been working on this for about {minutes} minutes. This material is hard to look at, and a few minutes away "
+                     "from it helps. Your work is saved.").classes("text-sm")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Keep going", on_click=dlg.close).props("flat no-caps")
+                ui.button("Take a break", on_click=lambda: ui.navigate.to("/")).props("no-caps").classes("rb-primary")
+        dlg.open()
+
+    check()
+    ui.timer(30, check)

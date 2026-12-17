@@ -299,14 +299,15 @@ def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta
 # ---------------------------------------------------------------------------
 # Tagging
 # ---------------------------------------------------------------------------
-async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None) -> None:
+async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None, tag: int | None = None, on_tag: Callable[[int], Any] | None = None) -> None:
+    """tag: the existing tag offered first. on_tag: awaited with the tag's id, before on_done."""
     if not shas:
         ui.notify("Select files first", type="warning")
         return
     tags = await api.get("/tags")
     with page_dialog() as dlg, ui.card().classes("w-[520px]"):
         ui.label(f"Tag {len(shas)} file(s)").classes("text-xl font-bold")
-        sel = ui.select({t["id"]: t["name"] for t in tags}, label="Existing tag", with_input=True).props("outlined clearable").classes("w-full")
+        sel = ui.select({t["id"]: t["name"] for t in tags}, label="Existing tag", with_input=True, value=tag if any(t["id"] == tag for t in tags) else None).props("outlined clearable").classes("w-full")
         new = ui.input("…or a new tag").props("outlined").classes("w-full")
         ui.label(
             "Tags belong to files, not to a job: they show up in Review, filters and exports, in any case that holds the file."
@@ -326,6 +327,8 @@ async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None) 
             await api.post(f"/tags/{tid}/files", {"sha256s": shas})
             dlg.close()
             ui.notify(f"{len(shas)} file(s) tagged '{name}'", type="positive")
+            if on_tag:
+                await on_tag(tid)
             if on_done:
                 r = on_done()
                 if hasattr(r, "__await__"):
@@ -398,9 +401,9 @@ class ResultGrid:
                             ui.button(icon="info", on_click=lambda s=sha: file_dialog(s, self.case_id, blur=self.blur and s not in self.revealed)).props("flat dense round size=sm").tooltip("Details")
 
 
-async def file_dialog(sha: str, case_id: int | None = None, blur: bool = False) -> None:
-    """File details. blur: match the grid the dialog was opened from (click the picture to reveal it)."""
-    f = await api.get(f"/files/{sha}", case_id=case_id)
+async def file_dialog(sha: str, case_id: int | None = None, blur: bool = False, only_case: bool = False) -> None:
+    """File details. only_case: don't name archives outside the case. blur: match the grid the dialog was opened from (click the picture to reveal it)."""
+    f = await api.get(f"/files/{sha}", case_id=case_id, only_case=only_case)
     with page_dialog() as dlg, ui.card().classes("w-[900px] max-w-[95vw]"):
         with ui.row().classes("w-full no-wrap gap-4"):
             if f["media_kind"] in ("image", "video"):
@@ -435,6 +438,17 @@ def file_facts(f: dict) -> None:
             where = c["device_path"] or c["rel_path"]
             extra = f" ({c['deleted_state']})" if c.get("deleted_state") and c["deleted_state"] != "Intact" else ""
             ui.label(f"{c['label']} › {where}{extra}").classes("break-all")
+            facts = [f"Case {c['cases']}" if c.get("cases") else "", f"File date {str(c['mtime'])[:16].replace('T', ' ')}" if c.get("mtime") else ""]
+            if any(facts):
+                ui.label(" · ".join(x for x in facts if x)).classes("text-xs rb-muted -mt-1")
+        if any(c.get("deleted_state") not in (None, "", "Intact") for c in f["copies"]):
+            ui.label("Apps and phones also delete files automatically, so this doesn't prove someone did it on purpose.").classes("text-xs rb-muted")
+        if m := f.get("metadata"):
+            ui.label("SAVED BY THE CAMERA").classes("text-xs font-bold rb-muted mt-2")
+            for k, v in (("Camera", m.get("camera")), ("Taken", m.get("taken")), ("Location", f"{m['lat']}, {m['lon']}" if "lat" in m else None)):
+                if v:
+                    ui.label(f"{k}: {v}")
+            ui.label("Can be wrong if the camera's clock was wrong or someone edited it.").classes("text-xs rb-muted")
         if f.get("found_by"):
             ui.label("FOUND BY").classes("text-xs font-bold rb-muted mt-2")
             for fb in f["found_by"][:6]:

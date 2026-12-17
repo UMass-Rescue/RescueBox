@@ -19,11 +19,112 @@ async def open_case123(user: User) -> None:
 
 
 async def test_home_and_cases(user: User) -> None:
-    await user.open("/")
+    await user.open("/workspace")
     await user.should_see("1. Cases")
     await user.should_see("6. Export")
     await user.open("/cases")
     await user.should_see("case123")
+
+
+async def test_first_screen_offers_workflows_or_the_workspace(user: User) -> None:
+    from frontend.workspace.guides_def import WORKFLOWS
+
+    await user.open("/")
+    await user.should_see("What do you need to do?", retries=20)
+    for w in WORKFLOWS.values() if isinstance(WORKFLOWS, dict) else WORKFLOWS:
+        await user.should_see(w.title)
+    user.find("Open workspace").click()
+    await user.should_see("1. Cases", retries=20)
+
+
+async def test_guide_keeps_its_place(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        g = (await c.post(f"{API}/guides", json={"workflow": "device", "case_id": 1, "step": "add"})).json()
+        try:
+            await user.open(f"/guide/{g['id']}")
+            await user.should_see("STEP 1 OF 6", retries=20)
+            user.find("Next").click()  # nothing chosen yet, so it stays and says why
+            await user.should_see("Choose the files first", retries=20)
+            user.find("Skip for now").click()
+            await user.should_see("STEP 2 OF 6", retries=20)
+            assert (await c.get(f"{API}/guides/{g['id']}")).json()["step"] != g["step"]
+            await user.open("/")
+            await user.should_see("Pick up where you left off", retries=20)
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+
+
+async def test_completed_task_can_be_reopened(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        g = (await c.post(f"{API}/guides", json={"workflow": "device", "case_id": 1, "step": "result"})).json()
+        try:
+            await c.patch(f"{API}/guides/{g['id']}", json={"finished": True})
+            await user.open("/")
+            await user.should_see("Completed tasks", retries=20)
+            user.find("Completed tasks").click()
+            await user.should_see("Open one to see its result", retries=20)
+            await user.should_see(f"{g['case_number']}: Review a seized device")
+            await user.open(f"/guide/{g['id']}?step=result")
+            await user.should_see("You finished this", retries=20)
+            await user.should_see("STEP 6 OF 6")
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+
+
+async def test_every_workflow_offers_a_new_case_first(user: User) -> None:
+    from frontend.workspace.guides_def import WORKFLOWS
+
+    for key, w in WORKFLOWS.items():
+        await user.open(f"/guides/new/{key}")
+        await user.should_see("Your name", retries=20)  # only shown for a new case
+        await user.should_see(w.case_label)
+
+
+async def test_case_can_be_changed_in_step_1(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        new = (await c.post(f"{API}/cases", json={"case_number": "UI test other case"})).json()
+        g = (await c.post(f"{API}/guides", json={"workflow": "device", "case_id": 1, "step": "add"})).json()
+        try:
+            await user.open(f"/guide/{g['id']}")
+            await user.should_see("Change case", retries=20)
+            user.find("Change case").click()
+            await user.should_see("Correct the number", retries=20)
+            r = await c.post(f"{API}/guides/{g['id']}/case", json={"case_id": new["id"], "step": "add"})
+            assert r.json()["case_id"] == new["id"] and r.json()["state"]["evidence"] == []
+            await user.open(f"/guide/{g['id']}")
+            await user.should_see("Case UI test other case", retries=20)
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+            await c.delete(f"{API}/cases/{new['id']}")
+
+
+async def test_finding_a_series_starts_with_a_picture(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        g = (await c.post(f"{API}/guides", json={"workflow": "victim", "case_id": 1, "step": "query"})).json()
+        try:
+            await user.open(f"/guide/{g['id']}")
+            await user.should_see("Choose a picture from this computer", retries=20)
+            user.find("Next").click()
+            await user.should_see("Choose a picture first", retries=20)
+            await user.open(f"/guide/{g['id']}?step=series")
+            await user.should_see("Choose a picture in step 1 first", retries=20)
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+
+
+async def test_one_tick_confirms_authority(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        g = (await c.post(f"{API}/guides", json={"workflow": "tip", "case_id": 1, "step": "authorize"})).json()
+        try:
+            await user.open(f"/guide/{g['id']}?step=known")  # locked, so it opens the confirmation instead
+            await user.should_see("I'm authorized to view the files", retries=20)
+            user.find("Next").click()
+            await user.should_see("Tick the box to go on", retries=20)
+            user.find(kind=ui.checkbox).click()
+            user.find("Next").click()
+            await user.should_see("STEP 3 OF 5", retries=20)
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
 
 
 async def test_case_page_lists_archives(user: User) -> None:

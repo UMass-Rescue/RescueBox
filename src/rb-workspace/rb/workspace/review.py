@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from rb.workspace import features, settings, texts
+from rb.workspace import features, hash_sets, settings, texts
 from rb.workspace.db import jdump, q, q1, x
 from rb.workspace.jobs import JobContext, handler
 from rb.workspace.scope import describe, scope_archives, scope_files
@@ -128,6 +128,10 @@ def _likely_fake(items, ctx, p):
     return [it for it in items if it["sha"] in ok]
 
 
+def _visual_only(items, ctx, p):
+    return _media(items, ctx, {"kinds": ["image", "video"]})
+
+
 def _media(items, ctx, p):
     kinds = p.get("kinds") or ["image"]
     rows = q("SELECT sha256 FROM files WHERE media_kind = ANY(:k) AND sha256 = ANY(:s)", k=kinds, s=[it["sha"] for it in items])
@@ -142,6 +146,11 @@ def _deleted(items, ctx, p):
     )
     ok = {r["sha256"] for r in rows}
     return [it for it in items if it["sha"] in ok]
+
+
+def _hide_known(items, ctx, p):
+    known = hash_sets.known([it["sha"] for it in items])
+    return [it for it in items if it["sha"] not in known]
 
 
 def _found_by_run(items, ctx, p):
@@ -208,7 +217,9 @@ FILTERS: dict[str, Filter] = {
     f.key: f
     for f in [
         Filter("unreviewed", "Unreviewed only", "built-in", (), _unreviewed, case_only=True),
+        Filter("hide_known", "Filter out known material (hash sets)", "built-in", (), _hide_known),
         Filter("images_only", "Images only", "built-in", (), _media, modes=("image",)),
+        Filter("visual_only", "Images and videos only", "built-in", (), _visual_only, modes=("image",)),
         Filter("skip_empty", "Skip empty text", "built-in", (), _skip_empty, modes=("text",)),
         Filter("dedup_text", "Deduplicate identical text", "built-in", (), _dedup_text, modes=("text",)),
         Filter("has_pii", "Contains personal identifiers", "plugin", ("pii",), _has_pii, modes=("text",)),
@@ -360,6 +371,72 @@ def create_session(scope: dict, filters: list[dict], stack: bool, mode: str = "i
     return row["id"]  # type: ignore[index]
 
 
+def result_matches(job: dict) -> dict[str, dict]:
+    """What a search found, best first: original file → why it's there, in words.
+    {"how": [...], "note": ..., "query": the picture it matched, "hits": passages}. A hit in a transcript counts for its recording."""
+    from rb.workspace import guided_tools as gt
+
+    rows = q("SELECT r.sha256, r.signals, r.payload, coalesce((SELECT af.rel_path FROM archive_files af WHERE af.sha256 = r.sha256 ORDER BY af.id LIMIT 1), '') AS path "
+             "FROM job_results r WHERE r.job_id = :j ORDER BY r.rank", j=job["id"])
+    rmap = texts.roots([r["sha256"] for r in rows])
+    out: dict[str, dict] = {}
+    for r in rows:
+        p = r["payload"] or {}
+        if job["tool_key"] == "closest_matches":
+            m = {"how": [label for k, label in gt.CLOSEST.items() if k in (r["signals"] or {})]}
+        elif p.get("prediction") in gt.AI_SIGNS:
+            label, why = gt.AI_SIGNS[p["prediction"]]
+            m = {"how": [label], "note": f"{why} Score for “generated or edited”: {round(100 * (1 - p['real_confidence']))} out of 100."}
+        elif p.get("hits"):
+            name = r["path"].split("/")[-1]
+            m = {"how": list(dict.fromkeys(h["label"] for h in p["hits"])),
+                 "hits": [{**h, "sha256": r["sha256"], "file": name, "id": f"{r['sha256'][:16]}:{h['sign']}:{h['text'][:80]}"} for h in p["hits"]]}
+        else:
+            m = {"how": [p["how"]] if p.get("how") else [], "query": p.get("query")}
+        for e in rmap[r["sha256"]]:
+            if e in out:  # several texts of one recording
+                out[e]["hits"] = [*(out[e].get("hits") or []), *(m.get("hits") or [])]
+                out[e]["how"] = list(dict.fromkeys(out[e]["how"] + m["how"]))
+            else:
+                out[e] = dict(m)
+    return out
+
+
+def session_for_results(case_id: int, job_id: int | None = None, shas: list[str] | None = None, mode: str = "image", verdicts: bool = True,
+                        options: dict | None = None) -> int:
+    """A review of what a search found, or of these files, in that order. Every file shows why it's there.
+
+    verdicts: the files are this case's, so they can be categorized. Otherwise the review is for looking and tagging, and
+    can hold files of other cases.
+    options: title; labels (other words for the categories); reference ({"caption", "sha" or "src"}: a picture shown next to
+    each one, instead of the one it matched); picks (the list in a guided workflow that chosen passages go to);
+    tucked ({"shas", "label"}: files left out until the reviewer asks to see them); search ({"key", "step", "done"}: offers to search
+    for the ticked files, saved in the workflow as key, in that step); picked (files ticked to begin with).
+    """
+    matches: dict[str, dict] = {}
+    if job_id:
+        job = q1("SELECT id, tool_key FROM jobs WHERE id = :j", j=job_id)
+        if not job:
+            raise KeyError(f"job {job_id}")
+        matches = result_matches(job)
+    want = list(matches) if shas is None else shas
+    scope: dict = {"kind": "case", "id": case_id} if verdicts else {"kind": "all", "id": 0}
+    have = {r["sha256"] for r in q("SELECT DISTINCT sha256 FROM archive_files WHERE sha256 = ANY(:s) AND archive_id = ANY(:a)",
+                                   s=want, a=[a["id"] for a in scope_archives(scope)])}
+    items = [{"sha": s, "members": [s], "match": matches.get(s)} for s in want if s in have]
+    if mode == "text":
+        _attach_texts(items, _ctx(scope, mode, True), [])
+        for it in items:
+            if hits := (it["match"] or {}).get("hits"):
+                it["hit"] = {"job_id": job_id, "text_sha": hits[0]["sha256"], "score": None, "query": None, "snippet": hits[0]["text"]}
+    row = q1(
+        "INSERT INTO review_sessions(scope, case_id, filters, stack, items, mode, options) "
+        "VALUES (CAST(:s AS jsonb), :c, '[]', false, CAST(:i AS jsonb), :m, CAST(:o AS jsonb)) RETURNING id",
+        s=jdump(scope), c=case_id if verdicts else None, i=jdump(items), m=mode, o=jdump({"results": True, **(options or {})}),
+    )
+    return row["id"]  # type: ignore[index]
+
+
 def session_for_archive(aid: int, mode: str = "image") -> dict:
     """A browse-and-tag review of one data archive, opened straight from its ⋮ menu (Configure in it changes the settings).
 
@@ -435,8 +512,11 @@ def run_review_prepare(ctx: JobContext) -> dict:
     return {"session_id": sid, "message": "Review is ready"}
 
 
-def session_items(sid: int, status: str = "all", archives: list[int] | None = None, vias: list[str] | None = None) -> dict:
-    """The session's items for display. archives / vias: None = no filter, [] = nothing selected."""
+def session_items(sid: int, status: str = "all", archives: list[int] | None = None, vias: list[str] | None = None, only_case: bool = False,
+                  tucked: bool = False) -> dict:
+    """The session's items for display. archives / vias: None = no filter, [] = nothing selected.
+    only_case: leave out copies in archives that aren't in the session's case, so other cases are never named.
+    tucked: include the files that the session leaves out until asked (options.tucked)."""
     s = q1("SELECT * FROM review_sessions WHERE id = :i", i=sid)
     if s is None:
         raise KeyError(sid)
@@ -449,6 +529,9 @@ def session_items(sid: int, status: str = "all", archives: list[int] | None = No
         "WHERE af.sha256 = ANY(:s) ORDER BY af.id",
         s=shas,
     )
+    if only_case and case_id:
+        mine = {r["archive_id"] for r in q("SELECT archive_id FROM case_archives WHERE case_id = :c", c=case_id)}
+        copies = [c for c in copies if c["archive_id"] in mine]
     by_sha: dict[str, list[dict]] = {}
     for c in copies:
         by_sha.setdefault(c["sha256"], []).append(c)
@@ -456,13 +539,21 @@ def session_items(sid: int, status: str = "all", archives: list[int] | None = No
     if case_id:
         verdicts = {r["sha256"]: r for r in q("SELECT * FROM verdicts WHERE case_id = :c AND sha256 = ANY(:s)", c=case_id, s=shas)}
     meta = {r["sha256"]: r for r in q("SELECT sha256, media_kind, ext FROM files WHERE sha256 = ANY(:s)", s=shas)}
+    tags: dict[str, list[str]] = {}
+    for r in q("SELECT ft.sha256, t.name FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.sha256 = ANY(:s) ORDER BY t.name", s=shas):
+        tags.setdefault(r["sha256"], []).append(r["name"])
     out = []
     counts = {"all": 0, "unreviewed": 0, "reviewed": 0}
     via_counts: dict[str, int] = {}
+    away, n_tucked = set(((s.get("options") or {}).get("tucked") or {}).get("shas") or []), 0
     for it in items:
         cps = by_sha.get(it["sha"], [])
         if archives is not None and not any(c["archive_id"] in archives for c in cps):
             continue
+        if it["sha"] in away:
+            n_tucked += 1
+            if not tucked:
+                continue
         tlist = it.get("texts") or []
         if mode == "text":
             for via in {t["via"] for t in tlist} or {texts.NO_TEXT}:
@@ -490,16 +581,15 @@ def session_items(sid: int, status: str = "all", archives: list[int] | None = No
             "propagated": bool(v and v["propagated_from"]),
             "texts": tlist,
             "hit": it.get("hit"),
+            "match": it.get("match"),
+            "tags": tags.get(it["sha"], []),
         })
-    arch = q(
-        "SELECT a.id, a.label FROM archives a WHERE a.id IN (SELECT DISTINCT archive_id FROM archive_files WHERE sha256 = ANY(:s)) ORDER BY a.id",
-        s=shas,
-    )
+    arch = [{"id": i, "label": n} for i, n in sorted({(c["archive_id"], c["label"]) for c in copies})]
     order = texts.VIA_ORDER + [texts.NO_TEXT]
     return {
         "session": {"id": s["id"], "scope": s["scope"], "case_id": case_id, "filters": s["filters"], "stack": s["stack"],
-                    "label": describe(s["scope"]), "browse_only": case_id is None, "mode": mode, "options": s.get("options") or {}},
-        "items": out, "counts": counts, "archives": arch,
+                    "label": (s.get("options") or {}).get("title") or describe(s["scope"]), "browse_only": case_id is None, "mode": mode, "options": s.get("options") or {}},
+        "items": out, "counts": counts, "n_tucked": n_tucked, "archives": arch,
         "vias": [{"via": v, "n": via_counts[v]} for v in sorted(via_counts, key=lambda v: order.index(v) if v in order else len(order))],
     }
 

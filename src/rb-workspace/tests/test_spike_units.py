@@ -70,3 +70,57 @@ def test_verdict_basis_in_words():
     assert basis_text({"via": "Text", "source_kind": "text", "source_viewed": True}) == "Decided from the text"
     assert basis_text(None) is None
     assert basis_text(None, "0123456789abcdef").startswith("Propagated from the stack representative 0123456789ab")
+
+
+def test_hash_lists_are_read_from_any_text():
+    from rb.workspace import hash_sets
+
+    md5, sha1, sha256 = "A" * 32, "b" * 40, "c" * 64
+    assert hash_sets.parse(f'name,md5\nx.jpg,{md5}\n{{"SHA1": "{sha1}"}} {sha256} {md5.lower()}') == [md5.lower(), sha1, sha256]
+    assert hash_sets.parse("d" * 33 + " not a hash " + "e" * 31) == []
+
+
+def test_sign_words_find_the_line_and_skip_ordinary_talk():
+    from rb.workspace.guided_tools import word_hits
+
+    chat = "jay: how old are you?\nkid: 13\njay: send me a pic, don't tell your mom\nkid: see you at practice"
+    assert word_hits(chat, "age") == ["jay: how old are you?"]
+    assert word_hits(chat, "images") == word_hits(chat, "secrecy") == ["jay: send me a pic, don't tell your mom"]
+    assert word_hits(chat, "threat") == word_hits(chat, "meet") == []
+
+
+def test_details_are_found_once_per_message_with_their_date():
+    from rb.workspace.guides import find_details
+
+    chat = ("[2026-11-05 19:02] jay: pay me 200 on cash app or i'll send these to all your friends\n"
+            "[2026-11-05 19:04] jay: i'm @jay_backup99 or text 413-555-0142\n")
+    found = [(d["label"], d["date"]) for d in find_details(chat)]
+    assert sorted(found) == [("Account name", "2026-11-05 19:04"), ("Phone number", "2026-11-05 19:04"),
+                             ("Request for payment", "2026-11-05 19:02"), ("Threat", "2026-11-05 19:02")]
+
+
+def test_report_tables_escape_evidence_text():
+    from rb.workspace.guide_report import TITLES, table
+    from rb.workspace.guides import WORKFLOWS
+
+    assert "<script>" not in table(["File"], [["<script>"], [["<script>", "b"]]])
+    assert set(TITLES) == set(WORKFLOWS)
+
+
+def test_closest_matches_come_first():
+    from rb.workspace.guided_tools import _closest_first
+
+    rows = [{"id": i, "signals": s} for i, s in {
+        "looks similar": {"semantic": 0.95}, "same person and room": {"semantic": 0.7, "face": 0.6}, "re-saved copy": {"pdq": 0.9},
+        "looks less similar": {"semantic": 0.6}}.items()]
+    assert [r["id"] for r in sorted(rows, key=_closest_first, reverse=True)] == ["re-saved copy", "same person and room", "looks similar", "looks less similar"]
+
+
+def test_a_picture_without_faces_is_not_an_error(monkeypatch):
+    from rb.workspace import features
+
+    monkeypatch.setitem(features._cache, "faces", lambda *a, **k: (False, []))
+    assert features.detect_faces([Path("room.jpg")], 0.7) == {"room.jpg": []}
+    monkeypatch.setitem(features._cache, "faces", lambda *a, **k: (False, [ValueError("bad model")]))
+    with pytest.raises(RuntimeError, match="bad model"):
+        features.detect_faces([Path("room.jpg")], 0.7)
