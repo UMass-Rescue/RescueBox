@@ -107,6 +107,7 @@ messages never repeat submitted values:
 
 | Code | Status | Meaning |
 |---|---|---|
+| `invalid_json` | 400 | The body is not valid JSON or contains invalid Unicode. |
 | `invalid_request` | 400 | A field is wrong. |
 | `unsupported_media_type` | 415 | The body is not declared as JSON. |
 | `payload_too_large` | 413 | The body is too large. |
@@ -120,7 +121,8 @@ upload then goes through the durable queue.
 
 - **Merging.** Uploads for the same file and investigator are merged while they wait.
   UMass ends up in the same state as if each had been sent: a newer essay version
-  replaces an older one, and a file name is kept when a later upload omits it.
+  replaces an older one, and a file name is kept when a later upload omits it,
+  unless UMass refused that name.
 - **Crashes.** An upload interrupted by a crash or restart is sent again. UMass treats
   repeated uploads as one.
 - **Credential changes.** Queued uploads go to whichever UMass deployment the current

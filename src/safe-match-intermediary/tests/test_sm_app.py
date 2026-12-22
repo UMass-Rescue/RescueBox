@@ -86,6 +86,18 @@ def test_invalid_fields_are_named_not_echoed(stub_settings: Settings) -> None:
     assert SECRET not in response.text
 
 
+@pytest.mark.parametrize("field", ["essay", "file_name", "\ud800"])
+def test_invalid_unicode_is_refused(stub_settings: Settings, field: str) -> None:
+    body = json.dumps({**UPLOAD, field: "a \ud800 b"})
+    headers = {"content-type": "application/json"}
+    with serve(stub_settings) as client:
+        response = client.post("/v1/upload", content=body, headers=headers)
+    assert (response.status_code, response.json()["error"]["code"]) == (
+        400,
+        "invalid_json",
+    )
+
+
 def test_without_credentials_requests_are_refused(tmp_path: Path) -> None:
     settings = Settings("live", "127.0.0.1", 8090, tmp_path, tmp_path / "absent.json")
     with serve(settings) as client:

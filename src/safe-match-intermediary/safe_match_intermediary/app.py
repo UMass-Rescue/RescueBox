@@ -153,8 +153,12 @@ async def read_json(request: Request, validate: Callable[[object], dict]) -> dic
         raise ApiError(415, "unsupported_media_type", "Send application/json.")
     try:
         body = json.loads(await _body(request))
+        # Escapes can smuggle in lone surrogates, which cannot be stored or sent.
+        json.dumps(body, ensure_ascii=False).encode()
     except ValueError:
-        raise ApiError(400, "invalid_json", "The body must be valid JSON.") from None
+        raise ApiError(
+            400, "invalid_json", "The body must be valid JSON and Unicode."
+        ) from None
     try:
         return validate(body)
     except InvalidRequest as error:

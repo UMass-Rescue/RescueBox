@@ -19,9 +19,10 @@ if [[ "$ID" == "" ]];then
 else
 	echo "pgvector docker running OK"
 fi
-# Wait for postgres to accept connections (up to ~60s)
+# Wait for postgres to accept connections (up to ~60s). Over TCP, because on the first run
+# the image initializes with a temporary server that listens only on the Unix socket.
 for i in $(seq 1 30); do
-	docker exec $CONTAINER pg_isready -U rbuser >/dev/null 2>&1 && break
+	docker exec $CONTAINER pg_isready -h 127.0.0.1 -U rbuser >/dev/null 2>&1 && break
 	sleep 2
 done
 # Non-interactive: do not use -t (TTY), or docker exec can hang when no terminal

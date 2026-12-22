@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
+
 PREFIX = "RESCUEBOX_SAFE_MATCH_"
 SCOPES = "semantic-match/upload semantic-match/query"
 REQUIRED = ("client_id", "client_secret", "token_url", "api_url")
@@ -98,7 +100,11 @@ def _read(path: Path) -> dict:
 
 
 def _check_url(value: str, name: str) -> None:
-    url = urlsplit(value)
+    try:
+        url = urlsplit(value)
+        httpx.URL(value)  # stricter: also refuses bad ports and control characters
+    except (ValueError, httpx.InvalidURL):
+        raise CredentialsError("invalid", f"{name} is not a valid address.") from None
     if url.scheme != "https" or not url.hostname or url.username or url.password:
         raise CredentialsError("invalid", f"{name} must be an https address.")
     if url.query or url.fragment:

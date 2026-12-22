@@ -22,7 +22,7 @@ SAFE_MATCH_URL = os.getenv(
 )
 SAFE_MATCH_TIMEOUT = float(os.getenv("RESCUEBOX_SAFE_MATCH_TIMEOUT", "60"))
 
-RETRYABLE = {"intermediary_unavailable", "remote_unavailable"}
+RETRYABLE = {"intermediary_unavailable", "intermediary_timeout", "remote_unavailable"}
 NOT_RUNNING = (
     "Safe Match is not enabled, so essays are not sent to UMass. "
     "Ask your administrator to configure access."
@@ -114,6 +114,12 @@ class SafeMatchClient:
     def _post(self, path: str, body: dict) -> dict:
         try:
             response = self.http.post(path, json=body)
+        except UnicodeEncodeError:
+            message = "The request contains invalid Unicode."
+            raise SafeMatchError("invalid_request", message) from None
+        except (httpx.ReadTimeout, httpx.WriteTimeout):
+            message = "The Safe Match intermediary did not answer in time."
+            raise SafeMatchError("intermediary_timeout", message) from None
         except httpx.HTTPError:
             message = "The Safe Match intermediary is not running."
             raise SafeMatchError("intermediary_unavailable", message) from None

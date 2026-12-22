@@ -76,6 +76,24 @@ def test_a_rejected_row_keeps_no_essay_until_uploaded_again() -> None:
     assert outbox.next_due().item == item(version=1)
 
 
+@pytest.mark.parametrize(
+    "error,name,kept",
+    [
+        ("invalid_request:file_name", None, None),
+        ("invalid_request:file_name", "q.jpg", "q.jpg"),
+        ("invalid_request:essay", None, "p.jpg"),
+    ],
+)
+def test_only_a_refused_file_name_is_dropped(
+    error: str, name: str | None, kept: str | None
+) -> None:
+    outbox = Outbox(None)
+    outbox.put(item(name="p.jpg"))
+    outbox.rejected(outbox.next_due(), error)
+    outbox.put(item(name=name))
+    assert outbox.next_due().item == item(name=kept)
+
+
 def test_pending_rows_survive_reopening(tmp_path: Path) -> None:
     first = Outbox(tmp_path / "outbox.db")
     first.put(item(name="p.jpg"))

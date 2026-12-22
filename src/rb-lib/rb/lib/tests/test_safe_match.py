@@ -30,6 +30,10 @@ def refuse(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("refused", request=request)
 
 
+def stall(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("slow", request=request)
+
+
 def answer(status: int, code: str, fields: list[str] | None = None):
     error = {"code": code, "message": "m"}
     if fields:
@@ -95,6 +99,7 @@ def test_uploads_send_only_given_fields() -> None:
     "handler,code,retryable",
     [
         (refuse, "intermediary_unavailable", True),
+        (stall, "intermediary_timeout", True),
         (answer(503, "remote_unavailable"), "remote_unavailable", True),
         (answer(503, "not_configured"), "not_configured", False),
         (answer(503, "remote_unauthorized"), "remote_unauthorized", False),
@@ -105,6 +110,12 @@ def test_errors_are_typed(handler, code: str, retryable: bool) -> None:
     with pytest.raises(SafeMatchError) as raised:
         client(handler).query("a red bicycle")
     assert (raised.value.code, raised.value.retryable) == (code, retryable)
+
+
+def test_invalid_unicode_is_a_typed_error() -> None:
+    with pytest.raises(SafeMatchError) as raised:
+        client(refuse).query("a \ud800 b")
+    assert raised.value.code == "invalid_request"
 
 
 def test_rejected_fields_are_reported() -> None:

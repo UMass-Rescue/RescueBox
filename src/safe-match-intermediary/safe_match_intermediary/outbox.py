@@ -34,7 +34,8 @@ CREATE INDEX IF NOT EXISTS outbox_queue ON outbox (state, queued_at);
 """
 
 # Coalesce so the API ends in the state that delivering every upload in order gives:
-# only a strictly newer version replaces an essay, and a file name is never dropped.
+# only a strictly newer version replaces an essay, and a file name is never dropped
+# unless the API refused it.
 PUT = """
 INSERT INTO outbox
   (sha256, investigator_email, essay_version, essay, file_name, state, queued_at)
@@ -44,7 +45,9 @@ ON CONFLICT (sha256, investigator_email) DO UPDATE SET
                THEN excluded.essay ELSE essay END,
   essay_version = CASE WHEN state = 'failed' OR excluded.essay_version > essay_version
                        THEN excluded.essay_version ELSE essay_version END,
-  file_name = coalesce(excluded.file_name, file_name),
+  file_name = CASE WHEN instr(coalesce(error, ''), ':file_name') > 0
+                   THEN excluded.file_name
+                   ELSE coalesce(excluded.file_name, file_name) END,
   state = 'pending', error = NULL, generation = generation + 1,
   queued_at = excluded.queued_at
 """
