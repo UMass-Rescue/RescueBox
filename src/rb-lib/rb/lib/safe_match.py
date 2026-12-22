@@ -70,7 +70,10 @@ class SafeMatchClient:
         timeout: float = SAFE_MATCH_TIMEOUT,
         http: httpx.Client | None = None,
     ):
-        self.http = http or httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
+        # Ignore HTTP_PROXY and the like: a proxy would see essays, emails and hashes.
+        self.http = http or httpx.Client(
+            base_url=base_url.rstrip("/"), timeout=timeout, trust_env=False
+        )
 
     def status(self) -> dict | None:
         """The intermediary's status, or None when it is not running."""
