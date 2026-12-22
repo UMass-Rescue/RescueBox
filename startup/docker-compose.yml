@@ -18,7 +18,7 @@ services:
       - "5433:5432"
 
   # Optional; started only by safe_match_start.sh (docker compose --profile safe-match).
-  # Use :- defaults only: compose interpolates this file even when the profile is off.
+  # Use :- and :+ only, never :?: compose interpolates this file even when the profile is off.
   safe-match:
     profiles: ["safe-match"]
     build: ../src/safe-match-intermediary
@@ -27,7 +27,13 @@ services:
     user: "${RESCUEBOX_SAFE_MATCH_UID:-1000}:${RESCUEBOX_SAFE_MATCH_GID:-1000}"
     environment:
       RESCUEBOX_SAFE_MATCH_MODE: ${RESCUEBOX_SAFE_MATCH_MODE:-live}
+      # Empty means the default. Files given by path are mounted below.
+      RESCUEBOX_SAFE_MATCH_CREDENTIALS: ${RESCUEBOX_SAFE_MATCH_CREDENTIALS:+/run/safe-match/credentials.json}
+      SSL_CERT_FILE: ${SSL_CERT_FILE:+/run/safe-match/ca.pem}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
     volumes:
-      - ${RESCUEBOX_SAFE_MATCH_DIR:-${HOME}/.rescuebox/safe-match}:/data
+      - ${RESCUEBOX_SAFE_MATCH_DATA_DIR:-${HOME}/.rescuebox/safe-match}:/data
+      - ${RESCUEBOX_SAFE_MATCH_CREDENTIALS:-/dev/null}:/run/safe-match/credentials.json:ro
+      - ${SSL_CERT_FILE:-/dev/null}:/run/safe-match/ca.pem:ro
     ports:
-      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:${RESCUEBOX_SAFE_MATCH_PORT:-8090}:8090"

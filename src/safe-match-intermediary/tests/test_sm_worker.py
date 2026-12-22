@@ -141,6 +141,19 @@ async def test_cancelling_a_delivery_leaves_its_row_pending() -> None:
     assert outbox.counts()["pending"] == 1
 
 
+async def test_an_unexpected_error_does_not_block_the_rows_behind() -> None:
+    outbox = Outbox(None, clock=itertools.count().__next__)
+    remote = Scripted(RuntimeError("boom"))
+    worker = Worker(outbox, remote, Sleeps())
+    outbox.put(ITEM)
+    outbox.put(OTHER)
+    with pytest.raises(RuntimeError):
+        await worker.step()
+    await worker.step()
+    assert remote.items == [ITEM, OTHER]
+    assert outbox.next_due().item == ITEM
+
+
 async def test_an_unexpected_error_does_not_stop_delivery() -> None:
     outbox, remote = Outbox(None), Scripted(RuntimeError("boom"))
     worker = Worker(outbox, remote, Sleeps(), idle=60)

@@ -17,6 +17,7 @@ REJECTED = {(400, "invalid_request"), (413, "payload_too_large")}
 FAST_RETRY = {429, 502, 503, 504}
 MAX_RETRY_AFTER = 300.0
 QUERY_RETRY_WINDOW = 10.0
+RECHECK_SECONDS = 60.0
 
 
 class RemoteError(Exception):
@@ -42,7 +43,7 @@ class RemoteError(Exception):
         self.code = str(error.get("code", "remote_error"))
         self.message = str(error.get("message", "The Safe Matching service failed."))
         self.fields = (
-            list(details.get("fields", [])) if isinstance(details, dict) else []
+            list(details.get("fields") or []) if isinstance(details, dict) else []
         )
         self.request_id = error.get("request_id")
 
@@ -153,13 +154,25 @@ class Remote:
         self.state = "unchecked"
 
     async def check(self) -> None:
-        """Fetch a token at startup so the status shows whether the credentials work."""
+        """Record whether UMass accepts the credentials, by sending an empty query.
+
+        Cognito issues tokens that the API may still reject. The API checks the token
+        before the body, so refusing the body as invalid means the token was accepted.
+        """
         try:
-            await self.tokens.get()
-        except RemoteError as error:
-            self._record(error.kind)
-            return
-        self._record("ok")
+            await self._call("/v1/query", {}, 200)
+        except RemoteError:
+            pass  # _call recorded the outcome
+
+    async def watch(self) -> None:
+        """Check at startup, then again each minute while the last call failed."""
+        while True:
+            if self.state != "ok":
+                try:
+                    await self.check()
+                except Exception as error:
+                    logger.error("remote_check_failed %s", type(error).__name__)
+            await self.sleep(RECHECK_SECONDS)
 
     async def upload(self, item: dict) -> None:
         await self._call("/v1/upload", item, 202)

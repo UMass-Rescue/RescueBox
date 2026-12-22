@@ -88,7 +88,7 @@ async def _running(
         outbox = Outbox(None if stub else settings.data_dir / "outbox.db")
         remote = Remote(credentials, http) if credentials else None
         worker = Worker(outbox, remote) if remote else None
-        jobs = [worker.run(), remote.check()] if worker and remote else []
+        jobs = [worker.run(), remote.watch()] if worker and remote else []
         tasks = [asyncio.create_task(job) for job in jobs]
         try:
             yield Services(settings, outbox, remote, worker, problem)

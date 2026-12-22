@@ -156,6 +156,9 @@ class Worker:
         except RemoteError as error:
             await self._failed(row, error)
             return
+        except Exception:
+            self.outbox.deferred(row)  # let the rows behind it go first
+            raise
         self.outbox.delivered(row)
         self.backoff = 0.0
 

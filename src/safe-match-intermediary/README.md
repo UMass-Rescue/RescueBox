@@ -51,6 +51,10 @@ Environment variables, all optional:
 | `RESCUEBOX_SAFE_MATCH_URL`, `RESCUEBOX_SAFE_MATCH_TIMEOUT` | `http://127.0.0.1:8090`, `60` s | Used by the plugin client only. |
 | `HTTPS_PROXY`, `SSL_CERT_FILE` | none | Agency proxy and certificate authority for reaching UMass. |
 
+`startup/safe_match_start.sh` reads the same variables, except the plugin client's, and
+passes them to the container. Set them each time you run it. A proxy at `127.0.0.1` on
+the host is not reachable from the container; use an address that is.
+
 `RESCUEBOX_SAFE_MATCH_HOST` exists only so the Docker image can listen inside its
 container. That container's port is published on the host's loopback interface. Never
 expose the service to the network: it has no authentication of its own.
@@ -62,12 +66,15 @@ connection to UMass, and the number of queued (`pending`) and refused (`failed`)
 
 | `remote` | Meaning | What to do |
 |---|---|---|
-| `ok` | The last call to UMass worked. | Nothing. |
+| `ok` | UMass accepted the last call, or the startup check. | Nothing. |
 | `unchecked` | No call has finished yet. | Check again in a few seconds. |
 | `credentials_missing`, `credentials_invalid` | The credentials file is absent or malformed. | Install the file as above, then restart. |
 | `unauthorized` | UMass rejected the credentials. | New credentials need a UMass redeploy; otherwise ask UMass. |
 | `forbidden` | The credentials lack the upload or query permission. | Ask UMass to reissue them. |
-| `unavailable` | UMass could not be reached. | Uploads stay queued and resume on their own; check the proxy settings. |
+| `unavailable` | UMass could not be reached or failed. | Uploads stay queued and resume on their own; check the proxy settings. |
+
+At startup, and then every minute until a call succeeds, the service checks the
+credentials by sending UMass an empty query, which contains no data.
 
 While UMass is unavailable or rejects the credentials, uploads stay queued, and the
 service retries with backoff of up to five minutes. `failed` counts uploads that UMass
@@ -123,8 +130,8 @@ upload then goes through the durable queue.
 
 `smoketest.py` starts an intermediary, uploads two synthetic essays, waits for their
 delivery, and checks that a paraphrase finds its original ahead of the unrelated essay.
-It also checks that query responses and the intermediary's log contain no essays,
-emails, hashes, file names or secrets. Then it stops the intermediary and prints `PASS`
+It also checks that query responses contain no essays, and that the intermediary's log
+contains no essays, emails, hashes, file names or secrets. Then it stops the intermediary and prints `PASS`
 (exit status 0) or `FAIL` with the reason. Run it from the repository root in the
 RescueBox environment:
 

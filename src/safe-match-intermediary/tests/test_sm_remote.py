@@ -146,6 +146,53 @@ async def test_rejected_credentials_show_in_the_state(http) -> None:
     assert remote.state == "unauthorized"
 
 
+@pytest.mark.parametrize("status,state", [(401, "unauthorized"), (403, "forbidden")])
+async def test_the_check_finds_credentials_only_the_api_rejects(
+    http, status: int, state: str
+) -> None:
+    reply = httpx.Response(status, json={"message": "no"})
+    api = Recorder(lambda r: reply if r.url.path == "/v1/query" else FakeApi()(r))
+    remote = Remote(STUB_CREDENTIALS, http(api))
+    await remote.check()
+    assert remote.state == state
+
+
+async def test_the_check_sends_no_data(http) -> None:
+    api = Recorder(FakeApi())
+    remote = Remote(STUB_CREDENTIALS, http(api))
+    await remote.check()
+    assert remote.state == "ok"
+    assert [r.content for r in api.requests if r.url.path != "/oauth2/token"] == [b"{}"]
+
+
+async def test_the_state_recovers_without_traffic_then_checks_stop(http) -> None:
+    fake, sleeps = FakeApi(), []
+
+    def offline_at_first(request: httpx.Request) -> httpx.Response:
+        if not sleeps:
+            raise httpx.ConnectError("offline", request=request)
+        if len(sleeps) == 1:
+            raise RuntimeError("unexpected")
+        return fake(request)
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append((seconds, remote.state))
+        if len(sleeps) == 4:
+            raise asyncio.CancelledError
+
+    api = Recorder(offline_at_first)
+    remote = Remote(STUB_CREDENTIALS, http(api), sleep=sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await remote.watch()
+    assert sleeps == [(60, "unavailable")] * 2 + [(60, "ok")] * 2
+    assert api.count("/v1/query") == 1
+
+
+def test_an_error_without_fields_is_still_classified() -> None:
+    body = {"error": {"code": "invalid_request", "details": {"fields": None}}}
+    assert classify(httpx.Response(400, json=body)).fields == []
+
+
 async def test_the_secret_goes_only_to_the_token_url(http) -> None:
     api = Recorder(FakeApi())
     remote = Remote(STUB_CREDENTIALS, http(api), Clock())

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import httpx
 
 from .config import Credentials
+from .schemas import InvalidRequest, validate_query
 
 STUB_CREDENTIALS = Credentials(
     client_id="stub-client",
@@ -32,7 +33,13 @@ class FakeApi:
         if path == "/v1/upload":
             return httpx.Response(202, json=self.upload(json.loads(request.content)))
         if path == "/v1/query":
-            return httpx.Response(200, json=self.query(json.loads(request.content)))
+            body = json.loads(request.content)
+            try:
+                validate_query(body)
+            except InvalidRequest as error:
+                details = {"code": "invalid_request", "message": error.message}
+                return httpx.Response(400, json={"error": details})
+            return httpx.Response(200, json=self.query(body))
         return httpx.Response(404, json={"error": {"code": "not_found", "message": ""}})
 
     def upload(self, body: dict) -> dict:
