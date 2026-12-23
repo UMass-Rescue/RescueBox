@@ -2,7 +2,6 @@ services:
   db:
     image: pgvector/pgvector:pg17
     container_name: rb-postgres
-    restart: unless-stopped
     environment:
       POSTGRES_USER: rbuser
       POSTGRES_PASSWORD: rescue
