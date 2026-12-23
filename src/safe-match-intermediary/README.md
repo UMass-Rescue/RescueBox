@@ -5,7 +5,7 @@ UMass Safe Matching service connects them by comparing **essays**: short text
 descriptions of images that RescueBox writes and strips of personal information. This
 service is the only part of RescueBox that talks to UMass. It holds the agency's
 credentials, queues uploads so that ingestion never waits on the network, and answers
-similarity queries. RescueBox plugins call it on `127.0.0.1` through the client in
+similarity queries. RescueBox code calls it on `127.0.0.1` through the Safe Match SDK,
 `rb.lib.safe_match`, the same way the frontend calls the backend.
 
 ## What leaves this machine
@@ -35,7 +35,7 @@ Evidence files and images never leave, and UMass never returns essays.
 
 Without Docker, run it in the RescueBox environment instead:
 `poetry install --with safe-match`, then `poetry run python -m safe_match_intermediary`.
-The Windows installer does not include the service yet, so plugins there report that
+The Windows installer does not include the service yet, so RescueBox there reports that
 Safe Match is not enabled.
 
 ## Configuration
@@ -47,11 +47,11 @@ Environment variables, all optional:
 | `RESCUEBOX_SAFE_MATCH_MODE` | `live` | `stub` serves simulated matches and sends nothing (see below). |
 | `RESCUEBOX_SAFE_MATCH_DATA_DIR` | `~/.rescuebox/safe-match` (Windows: `%LOCALAPPDATA%\RescueBox\safe-match`) | Holds the upload queue, `outbox.db`. |
 | `RESCUEBOX_SAFE_MATCH_CREDENTIALS` | `<DATA_DIR>/credentials.json` | The UMass credentials file. Read at startup. |
-| `RESCUEBOX_SAFE_MATCH_PORT` | `8090` | Port on 127.0.0.1. Plugins read it too. |
-| `RESCUEBOX_SAFE_MATCH_URL`, `RESCUEBOX_SAFE_MATCH_TIMEOUT` | `http://127.0.0.1:8090`, `60` s | Used by the plugin client only. |
+| `RESCUEBOX_SAFE_MATCH_PORT` | `8090` | Port on 127.0.0.1. The SDK reads it too. |
+| `RESCUEBOX_SAFE_MATCH_URL`, `RESCUEBOX_SAFE_MATCH_TIMEOUT` | `http://127.0.0.1:8090`, `60` s | Used by the SDK only. |
 | `HTTPS_PROXY`, `SSL_CERT_FILE` | none | Agency proxy and certificate authority for reaching UMass. |
 
-`startup/safe_match_start.sh` reads the same variables, except the plugin client's, and
+`startup/safe_match_start.sh` reads the same variables, except the SDK's, and
 passes them to the container. Set them each time you run it. A proxy at `127.0.0.1` on
 the host is not reachable from the container; use an address that is.
 
@@ -87,7 +87,7 @@ essays, emails, hashes, file names or tokens.
 With `RESCUEBOX_SAFE_MATCH_MODE=stub`, an in-process imitation of UMass stands in for
 the real service. It ranks essays by shared words, keeps everything in memory, and
 forgets it on restart. Nothing leaves the machine. Use it to develop and demonstrate
-plugins without credentials.
+features that use Safe Match without credentials.
 
 ## Local API
 
