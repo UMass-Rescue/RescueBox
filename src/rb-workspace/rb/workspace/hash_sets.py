@@ -21,8 +21,9 @@ def parse(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(0).lower() for m in _HASH.finditer(text)))
 
 
-def load(name: str, purpose: str, path: str | None = None, text: str | None = None, case_id: int | None = None) -> dict:
-    """Create a hash set, or replace the hashes of the set with the same name (that is how a set is updated)."""
+def load(name: str, purpose: str, path: str | None = None, text: str | None = None, case_id: int | None = None, keep_old: bool = False) -> dict:
+    """Create a hash set, or replace the hashes of the set with the same name (that is how a set is updated).
+    keep_old: set the replaced one aside instead, so a guided workflow can undo this. Its id is returned as "old"."""
     if purpose not in PURPOSES:
         raise ValueError(f"purpose must be one of {', '.join(PURPOSES)}")
     if path:
@@ -40,26 +41,49 @@ def load(name: str, purpose: str, path: str | None = None, text: str | None = No
     old = q1("SELECT id, purpose FROM hash_sets WHERE name = :n", n=name)
     if old and old["purpose"] != purpose:
         raise ValueError(f"A list named '{name}' already exists for another use")
-    if old:
+    if old and keep_old:
+        set_aside(old["id"])
+    if old and not keep_old:
         sid = old["id"]
         x("DELETE FROM hash_set_items WHERE set_id = :i", i=sid)
         x("UPDATE hash_sets SET updated_at = now(), case_id = :c WHERE id = :i", i=sid, c=case_id)
     else:
         sid = q1("INSERT INTO hash_sets(name, purpose, case_id) VALUES (:n, :p, :c) RETURNING id", n=name, p=purpose, c=case_id)["id"]  # type: ignore[index]
     xmany("INSERT INTO hash_set_items(set_id, hash) VALUES (:i, :h)", [{"i": sid, "h": h} for h in hashes])
-    return {"id": sid, "name": name, "purpose": purpose, "n_hashes": len(hashes), "updated": bool(old)}
+    return {"id": sid, "name": name, "purpose": purpose, "n_hashes": len(hashes), "updated": bool(old), "old": old["id"] if old and keep_old else None}
 
 
 def listing(purpose: str | None = None) -> list[dict]:
     return q(
         "SELECT s.*, (SELECT count(*) FROM hash_set_items i WHERE i.set_id = s.id) AS n_hashes FROM hash_sets s "
-        "WHERE (CAST(:p AS text) IS NULL OR s.purpose = :p) ORDER BY s.name",
-        p=purpose,
+        "WHERE s.purpose = ANY(:p) ORDER BY s.name",
+        p=[purpose] if purpose else list(PURPOSES),
     )
 
 
 def delete(sid: int) -> None:
     x("DELETE FROM hash_sets WHERE id = :i", i=sid)
+
+
+def set_aside(sid: int) -> None:
+    """Out of use and out of every list, but it can still be put back."""
+    x("UPDATE hash_sets SET purpose = 'set_aside', name = name || ' (set aside ' || id || ')' WHERE id = :i", i=sid)
+
+
+def put_back(name: str, purpose: str, new: int | None, old: int | None) -> None:
+    """Undo a load (new, and old if it replaced one) or a removal (old)."""
+    if q1("SELECT 1 FROM hash_sets WHERE name = :n AND id <> :i", n=name, i=new or 0) or (old and not q1("SELECT 1 FROM hash_sets WHERE id = :i", i=old)):
+        raise ValueError(f"The list “{name}” has been changed again since then, so this can't be undone.")
+    if new:
+        delete(new)
+    if old:
+        x("UPDATE hash_sets SET purpose = :p, name = :n WHERE id = :i", i=old, p=purpose, n=name)
+
+
+def drop_set_aside() -> None:
+    """Delete the ones that no workflow can put back anymore."""
+    x("DELETE FROM hash_sets s WHERE s.purpose = 'set_aside' AND NOT EXISTS (SELECT 1 FROM guides g, jsonb_array_elements(coalesce(g.state->'undo', '[]')) u "
+      "WHERE (u->'list'->>'old')::int = s.id)")
 
 
 def known(shas: list[str]) -> dict[str, list[str]]:

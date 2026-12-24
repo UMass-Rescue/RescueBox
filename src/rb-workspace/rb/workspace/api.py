@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
-from rb.workspace import deletion, features, guided_tools, guides, hash_sets, importer, jobs, review, settings, texts
+from rb.workspace import deletion, features, guide_changes, guide_undo, guided_tools, guides, hash_sets, importer, jobs, review, settings, texts
 from rb.workspace.config import thumb_path, work_path
 from rb.workspace.db import q, q1, x
 from rb.workspace.exporters import EXPORTERS
@@ -499,9 +499,8 @@ def create_tag(body: dict = Body(...)) -> dict:
 @router.post("/tags/{tid}/files")
 def tag_files(tid: int, body: dict = Body(...)) -> dict:
     shas = body.get("sha256s") or []
-    for s in shas:
-        x("INSERT INTO file_tags(sha256, tag_id) VALUES (:s, :t) ON CONFLICT DO NOTHING", s=s, t=tid)
-    return {"tagged": len(shas)}
+    new = q("INSERT INTO file_tags(sha256, tag_id) SELECT DISTINCT s, CAST(:t AS int) FROM unnest(CAST(:s AS text[])) s ON CONFLICT DO NOTHING RETURNING sha256", s=shas, t=tid)
+    return {"tagged": len(shas), "new": [r["sha256"] for r in new]}
 
 
 @router.delete("/tags/{tid}/files")
@@ -606,10 +605,15 @@ def create_guide(body: dict = Body(...)) -> dict:
         raise _err(e) from e
 
 
+def _guide(gid: int) -> dict:
+    g = guide_changes.view(guides.get(gid))
+    return {**g, "undo": guide_undo.latest(g)}
+
+
 @router.get("/guides/{gid}")
 def get_guide(gid: int) -> dict:
     try:
-        return guides.get(gid)
+        return _guide(gid)
     except KeyError as e:
         raise _err(e) from e
 
@@ -617,7 +621,26 @@ def get_guide(gid: int) -> dict:
 @router.patch("/guides/{gid}")
 def patch_guide(gid: int, body: dict = Body(...)) -> dict:
     try:
-        return guides.update(gid, body.get("step"), body.get("done"), body.get("state"), body.get("finished"))
+        guides.update(gid, body.get("step"), body.get("done"), body.get("state"), body.get("finished"), body.get("keep"), body.get("mark"), body.get("change"))
+        return _guide(gid)
+    except KeyError as e:
+        raise _err(e) from e
+
+
+@router.post("/guides/{gid}/undo")
+def undo_in_guide(gid: int, body: dict = Body(...)) -> dict:
+    """Take back the latest change to a choice. body.id: the change that is meant."""
+    try:
+        return guide_undo.take_back(guides.get(gid), body["id"])
+    except (KeyError, ValueError) as e:
+        raise _err(e) from e
+
+
+@router.post("/guides/{gid}/put-back")
+def put_back_in_guide(gid: int, body: dict = Body(...)) -> dict:
+    """Add files again that an undo took out of the case, without processing them again. {} if they have to be imported."""
+    try:
+        return guide_undo.put_back(guides.get(gid), body["path"]) or {}
     except KeyError as e:
         raise _err(e) from e
 
@@ -679,14 +702,15 @@ def list_hash_sets(purpose: str | None = None) -> list[dict]:
 @router.post("/hash-sets")
 def load_hash_set(body: dict = Body(...)) -> dict:
     try:
-        return hash_sets.load(body.get("name") or "", body.get("purpose") or "known", body.get("path"), body.get("text"), body.get("case_id"))
+        return hash_sets.load(body.get("name") or "", body.get("purpose") or "known", body.get("path"), body.get("text"), body.get("case_id"),
+                              bool(body.get("keep_old")))
     except (ValueError, OSError) as e:
         raise _err(e) from e
 
 
 @router.delete("/hash-sets/{sid}")
-def delete_hash_set(sid: int) -> dict:
-    hash_sets.delete(sid)
+def delete_hash_set(sid: int, keep_old: bool = False) -> dict:
+    (hash_sets.set_aside if keep_old else hash_sets.delete)(sid)
     return {"ok": True}
 
 

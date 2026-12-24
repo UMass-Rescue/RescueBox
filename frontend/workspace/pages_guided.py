@@ -18,8 +18,8 @@ from nicegui import ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import JobProgress, browse, path_input, tag_dialog
-from frontend.workspace.guides_def import WORKFLOWS, Step, Workflow
-from frontend.workspace.jobs_ui import ACTIVE, StatusLine, open_file, open_folder, watch
+from frontend.workspace.guides_def import SEARCH, WORKFLOWS, Step, Workflow, in_words, standing, steps_in_words
+from frontend.workspace.jobs_ui import ACTIVE, StatusLine, open_file, open_folder, unwatch, watch
 from frontend.workspace.shell import break_reminder, card, fmt_eta, frame, page_dialog, raw, set_active_case
 
 NEW_TAG = "New material"
@@ -31,6 +31,7 @@ CANT_OPEN = {  # what people try to add that RescueBox can't read, and what to a
     (".zip", ".7z", ".rar", ".tar", ".gz"): "This is a compressed file. Extract it first, then choose the folder it creates.",
     (".ufd", ".ufdx", ".clbx", ".xry", ".oxy"): "RescueBox can't open this kind of phone extraction. Ask the examiner for a .ufdr report or a folder of files.",
 }
+QUICK_S = 60  # a search that takes no longer than this is run again by itself when something it rests on has changed
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic")
 
 
@@ -42,11 +43,19 @@ def kinds_text(by_kind: dict) -> str:
     return ", ".join(plural(v, KINDS.get(k, k)) for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1]))
 
 
-def note(text: str, icon: str = "info", tone: str = "slate") -> None:
+def sentence(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def note(text: str, icon: str = "info", tone: str = "slate", under: Callable[[], None] | None = None) -> None:
+    """under: draws what goes below the text."""
     colors = {"slate": "bg-slate-50 text-slate-700", "amber": "bg-amber-50 text-amber-900", "green": "bg-green-50 text-green-900", "red": "bg-red-50 text-red-800"}
     with ui.row().classes(f"w-full items-start gap-2 no-wrap rounded-lg px-3 py-2 {colors[tone]}"):
         ui.icon(icon).classes("text-lg mt-0.5")
-        ui.label(text).classes("text-sm")
+        with ui.column().classes("gap-2 min-w-0"):
+            ui.label(text).classes("text-sm")
+            if under:
+                under()
 
 
 def lead(text: str) -> None:
@@ -310,6 +319,13 @@ class Guide:
         self.looking_for: list[str] = []  # the reported images to search for
         self.searches: list[Callable[[], Awaitable[None]]] = []  # redrawn when the archives to look in change
         self.drawn = asyncio.Event()  # before_next is complete only once every block is drawn
+        # Going through steps again after an earlier one changed
+        self.i = self.wf.steps.index(step)
+        self.standing = standing(self.wf, g)
+        self.arriving = True  # until the step is drawn the first time: only then are searches run again without a click
+        self.news: dict[str, str] = {}  # what the change means for this step, by block or search
+        self.runs: dict[str, Callable[..., Awaitable[bool]]] = {}  # search -> how to run it again
+        self.progress: list[Callable[[], None]] = []  # redraws what shows where things stand: the list of steps and the notice on top
 
     @property
     def state(self) -> dict:
@@ -338,31 +354,124 @@ class Guide:
         self.everywhere = [a for a in await api.get("/archives") if a["kind"] != "derived"] if self.wf.key == "altered" else self.archives
         self.settings = {s["key"]: s["value"] for s in await api.get("/settings")}
 
-    async def save(self, **state: Any) -> None:
-        self.g = await api.patch(f"/guides/{self.id}", {"state": state})
+    async def save(self, mark: str | None = None, change: dict | None = None, **state: Any) -> None:
+        """mark: "known" or "tags", when this step changed what the later ones build on outside of its own state.
+        change: what it takes to undo that."""
+        self.g = await api.patch(f"/guides/{self.id}", {"state": state, "mark": mark, "change": change})
+        self.show_progress()
+
+    def undo_button(self) -> None:
+        """Takes back the latest change, and says which one that is. Offered until something is run again because of it."""
+        last = self.g.get("undo")
+        if not last:
+            return
+
+        async def go() -> None:
+            button.disable()
+            await self.drawn.wait()  # clicked while the step was still being drawn
+            with self.body.parent_slot:  # undoing redraws the page, and this button with it
+                try:
+                    r = await api.post(f"/guides/{self.id}/undo", {"id": last["id"]})
+                except api.ApiError as e:
+                    ui.notify(e.detail, type="warning")
+                    return
+                for jid in r["stopped"]:
+                    unwatch(jid)
+                ui.notify(f"Undone: {r['says']}." + (" Your own files aren't touched." if r["files"] else ""), type="positive")
+                await self.redraw()
+
+        with ui.row().classes("items-center gap-x-3 gap-y-1"):
+            button = ui.button(f"Undo {last['says']}", icon="undo", on_click=go).props("outline no-caps dense").classes("px-3")
+            ui.label("This undoes only your latest change. The ones before it stay." if last["earlier"] else
+                     "This undoes only that change. The rest of your work stays.").classes("text-sm")
+
+    def show_progress(self) -> None:
+        self.standing = standing(self.wf, self.g)
+        for draw in self.progress:
+            draw()
+
+    @property
+    def ahead(self) -> bool:
+        """An earlier step has to be gone through again first. What this step shows is from before the change."""
+        return self.standing.first is not None and self.i > self.standing.first
+
+    @property
+    def added(self) -> list[dict]:
+        """The archives added in step 1 since this step was done."""
+        was = (self.state.get("based") or {}).get(self.step.key) if self.step.key in self.g["done"] else None
+        return [] if was is None else [a for a in self.archives if a["id"] in self.evidence and str(a["id"]) not in (was.get("evidence") or {})]
+
+    @property
+    def added_names(self) -> str:
+        return first_few([f"“{a['label']}”" for a in self.added], 3)
+
+    async def new_results(self, key: str, rows: list[dict], one: str = "new match", many: str = "new matches") -> set[str]:
+        """What a search found that it hadn't before the change it was run again for."""
+        old = (self.state.get("prev") or {}).get(key)
+        if not old:
+            return set()
+        try:
+            new = {r["sha256"] for r in rows} - {r["sha256"] for r in await results({"id": old})}
+        except api.ApiError:  # that search was deleted
+            return set()
+        if new:
+            self.news[key] = plural(len(new), one, many) + "."
+            ui.label(plural(len(new), one, many) + " since the last search").classes("text-sm font-semibold")
+        return new
+
+    async def up_to_date(self) -> bool:
+        """Before Next: a search whose results are out of date is run again, or kept as it is on purpose. False: stay on this step."""
+        self.g = await api.get(f"/guides/{self.id}")
+        for key in [SEARCH[b] for b in self.step.blocks if b in SEARCH]:
+            why = self.g["outdated"].get(key)
+            if not why:
+                continue
+            if key not in self.runs:  # there's nothing left to search, so the old results don't count anymore
+                await self.save(**{key: None})
+                continue
+            with page_dialog() as dlg, ui.card().classes("w-[520px] max-w-[95vw]"):
+                ui.label("Search again first?").classes("text-xl font-bold")
+                ui.label(f"These results are from before {in_words(why)}.")
+                ui.label("If you go on without searching again, the report will say so.").classes("text-sm rb-muted")
+                with ui.row().classes("w-full justify-end"):
+                    ui.button("Go on without", on_click=lambda: dlg.submit("keep")).props("flat no-caps")
+                    ui.button("Search again", on_click=lambda: dlg.submit("run")).props("no-caps").classes("rb-primary")
+            choice = await dlg
+            if choice == "run":
+                await self.runs[key](update=True)
+            if choice != "keep":
+                return False
+            self.g = await api.patch(f"/guides/{self.id}", {"keep": [key]})
+        return True
 
     @property
     def tags(self) -> list[int]:
         """The tags given to files in this workflow. Earlier workflows saved one series instead."""
         return self.state.get("tags") or ([self.state["series"]["tag_id"]] if self.state.get("series") else [])
 
-    async def use_tag(self, tag_id: int) -> None:
-        await self.save(tags=[t for t in self.tags if t != tag_id] + [tag_id])  # the last one used is offered first
+    async def use_tag(self, tag_id: int, new: list[str]) -> None:
+        here = {"mark": "tags", "change": {"tagged": {"id": tag_id, "files": new}}} if "series" in self.step.blocks else {}
+        await self.save(**here, tags=[t for t in self.tags if t != tag_id] + [tag_id])  # the last one used is offered first
         await self.redraw()
 
     async def redraw(self) -> None:
+        if not self.arriving:
+            self.g = await api.get(f"/guides/{self.id}")
+            self.standing = standing(self.wf, self.g)
         await self.load()
         if self.body is None or self.body.is_deleted:
             return
         self.drawn.clear()
         self.body.clear()
-        self.before_next, self.searches, self.waiting_shown = [], [], False
+        self.before_next, self.searches, self.waiting_shown, self.news, self.runs = [], [], False, {}, {}
         try:
             with self.body:
                 for name in self.step.blocks:
                     await BLOCKS[name](self)
         finally:
+            self.arriving = False
             self.drawn.set()
+        self.show_progress()
 
     async def facts(self) -> dict:
         return await api.post(f"/cases/{self.cid}/facts", {"archives": self.evidence})
@@ -375,10 +484,18 @@ class Guide:
         return f"/review/session/{r['session_id']}{q}"
 
 
+def authorized(g: dict) -> bool:
+    """Confirmed for every file: files added later have to be confirmed too."""
+    a = g["state"].get("authorized")
+    return bool(a) and set(g["state"].get("evidence") or []) <= set(a.get("archives") or [])
+
+
 def locked(g: dict, wf: Workflow, i: int) -> bool:
-    """Steps after "Confirm that you may view the files" stay closed until that is confirmed."""
+    """Steps after "Confirm that you may view the files" stay closed until that is confirmed. A report made before still opens."""
     gate = next((n for n, s in enumerate(wf.steps) if "authorize" in s.blocks), None)
-    return gate is not None and i > gate and not g["state"].get("authorized")
+    if gate is None or i <= gate or authorized(g):
+        return False
+    return not (i == len(wf.steps) - 1 and g["state"].get("authorized") and g["state"].get("report_job"))
 
 
 @ui.page("/guide/{gid}")
@@ -410,12 +527,72 @@ async def guide_page(gid: int, step: str | None = None) -> None:
             for save in list(ctx.before_next):
                 if not await save():
                     return
-            await api.patch(f"/guides/{gid}", {"done": {s.key: datetime.now().astimezone().isoformat(timespec="seconds")}})
+            if not await ctx.up_to_date():
+                return
+            # what these found counts as seen now; the matches of one step are looked at in the next
+            mine = {SEARCH[b] for b in s.blocks if b in SEARCH and b != "match"} | ({"match_job"} if "check" in s.blocks else set())
+            # a change made in an earlier step has been gone through here, so it's no longer something to undo with one click
+            undo = ctx.state.get("undo") or []
+            past = max((n for n, u in enumerate(undo) if u["step"] in keys[:i]), default=-1)
+            await api.patch(f"/guides/{gid}", {"done": {s.key: datetime.now().astimezone().isoformat(timespec="seconds")},
+                                               "state": {"prev": {k: v for k, v in (ctx.state.get("prev") or {}).items() if k not in mine},
+                                                         **({"undo": undo[past + 1:]} if past >= 0 else {})}})
         if n >= len(wf.steps):
             await api.patch(f"/guides/{gid}", {"finished": True})
             ui.navigate.to("/")
             return
         ui.navigate.to(f"/guide/{gid}?step={keys[n]}")
+
+    last = i == len(wf.steps) - 1
+
+    def draw_steps() -> None:
+        if steps_box.is_deleted:
+            return
+        steps_box.clear()
+        with steps_box:
+            ui.label(f"STEP {i + 1} OF {len(wf.steps)}").classes("text-xs font-bold rb-muted px-2")
+            for n, st in enumerate(wf.steps):
+                shut, again = locked(ctx.g, wf, n), n in ctx.standing.stale or (n == len(wf.steps) - 1 and ctx.g["report_old"])
+                done = st.key in ctx.g["done"] and not again
+                cls = "bg-slate-100 font-bold" if n == i else ""
+                with ui.row().classes(f"w-full items-center gap-2 no-wrap rounded-lg px-2 py-2 {cls} " + (
+                        "opacity-50" if shut else "cursor-pointer hover:bg-slate-50")) as item:
+                    ui.icon("check_circle" if done else ("lock" if shut else ("radio_button_checked" if n == i else "radio_button_unchecked"))).classes(
+                        "text-xl " + ("text-green-600" if done else ("text-[#881c1c]" if n == i else "text-slate-400")))
+                    ui.label(st.title).classes("text-sm leading-tight")
+                if not shut:
+                    item.on("click", lambda n=n: go(n))
+
+    def draw_notice() -> None:
+        """What changed in an earlier step, and what that means here."""
+        if notice.is_deleted:
+            return
+        notice.clear()
+        now, first = ctx.standing, ctx.standing.first
+        # (a step whose own search is out of date says so next to that search)
+        needed = first is not None and not (i == first and (last or i not in now.drift or not ctx.drawn.is_set()))
+        notice.set_visibility(needed)
+        if first is None or not needed:
+            return
+        with notice:
+            if i < first:
+                note(f"{sentence(in_words(now.why))}. Go through {steps_in_words(list(now.stale))} again to take this into account. "
+                     "Your categories, tags and notes are kept.", "update", "amber", ctx.undo_button)
+            elif i == first:
+                note(f"{sentence(in_words(now.drift[i]))} since you did this step. " + (
+                    " ".join(ctx.news.values()) or "Nothing new here. Click Next to go on."), "update", "amber", ctx.undo_button)
+            else:
+                note((f"What you see here is from before {in_words(now.stale[i])}." if i in now.stale else
+                      f"{sentence(in_words(now.why))}, so an earlier step comes first.") + f" Continue from step {first + 1} to take this into account.", "update", "amber", ctx.undo_button)
+
+    def draw_buttons() -> None:
+        # (shown and hidden, never made anew: a change may be saved while one of them is being clicked)
+        if ahead.is_deleted:
+            return
+        ahead.text = f"Continue from step {(ctx.standing.first or 0) + 1}"
+        ahead.set_visibility(ctx.ahead)
+        forward.set_visibility(not ctx.ahead)
+        skip.set_visibility(not ctx.ahead and not last and "authorize" not in s.blocks and i not in ctx.standing.stale)
 
     with col:
         with ui.row().classes("w-full items-center gap-2"):
@@ -429,23 +606,13 @@ async def guide_page(gid: int, step: str | None = None) -> None:
             ui.button("Open in the workspace", icon="dashboard_customize", on_click=lambda: ui.navigate.to(f"/cases/{g['case_id']}")).props(
                 "flat no-caps").tooltip("Every tool, on this same case. Your place here is kept.")
         if g["finished_at"]:
-            note(f"You finished this {ago(g['finished_at'])}. You can still change anything. If you do, create the report again in the last step.", "task_alt", "green")
+            note(f"You finished this {ago(g['finished_at'])}. You can still change anything. If you do, RescueBox shows which steps to go through again.", "task_alt", "green")
         for n in (ctx.state.get("notes") or [])[-1:]:
             note(f"Note from {n.get('by') or 'a colleague'} ({str(n['at'])[:10]}): {n['text']}", "sticky_note_2", "green")
         with ui.row().classes("w-full gap-6 items-start no-wrap"):
-            with ui.column().classes("w-72 shrink-0 gap-1 rb-card p-3").style("position: sticky; top: 72px"):
-                ui.label(f"STEP {i + 1} OF {len(wf.steps)}").classes("text-xs font-bold rb-muted px-2")
-                for n, st in enumerate(wf.steps):
-                    shut, done = locked(g, wf, n), st.key in g["done"]
-                    cls = "bg-slate-100 font-bold" if n == i else ""
-                    with ui.row().classes(f"w-full items-center gap-2 no-wrap rounded-lg px-2 py-2 {cls} " + (
-                            "opacity-50" if shut else "cursor-pointer hover:bg-slate-50")) as item:
-                        ui.icon("check_circle" if done else ("lock" if shut else ("radio_button_checked" if n == i else "radio_button_unchecked"))).classes(
-                            "text-xl " + ("text-green-600" if done else ("text-[#881c1c]" if n == i else "text-slate-400")))
-                        ui.label(st.title).classes("text-sm leading-tight")
-                    if not shut:
-                        item.on("click", lambda n=n: go(n))
+            steps_box = ui.column().classes("w-72 shrink-0 gap-1 rb-card p-3").style("position: sticky; top: 72px")
             with ui.column().classes("grow min-w-0 gap-4"):
+                notice = ui.column().classes("w-full")
                 with card(), ui.column().classes("w-full gap-2"):
                     ui.label(f"{i + 1}. {s.title}").classes("text-2xl font-bold")
                     ui.label(s.what)
@@ -459,11 +626,12 @@ async def guide_page(gid: int, step: str | None = None) -> None:
                     if i:
                         ui.button("Back", icon="arrow_back", on_click=lambda: go(i - 1)).props("flat no-caps")
                     ui.space()
-                    last = i == len(wf.steps) - 1
-                    if not last and "authorize" not in s.blocks:
-                        ui.button("Skip for now", on_click=lambda: go(i + 1)).props("flat no-caps")
-                    ui.button("Finish" if last else "Next", icon=None if last else "arrow_forward", on_click=lambda: go(i + 1, done=True)).props(
+                    ahead = ui.button(icon="arrow_forward", on_click=lambda: go(ctx.standing.first or 0)).props("no-caps").classes("rb-primary")
+                    skip = ui.button("Skip for now", on_click=lambda: go(i + 1)).props("flat no-caps")
+                    forward = ui.button("Finish" if last else "Next", icon=None if last else "arrow_forward", on_click=lambda: go(i + 1, done=True)).props(
                         "no-caps").classes("rb-primary")
+    ctx.progress = [draw_steps, draw_notice, draw_buttons]
+    ctx.show_progress()
     await ctx.redraw()
 
 
@@ -588,53 +756,100 @@ def picture_src(src: str, height: int) -> None:
 
 
 async def job_area(ctx: Guide, key: str, button: str, start: Callable[[], Awaitable[dict]], show: Callable[[dict], Awaitable[None]],
-                   plan: Callable[[], Awaitable[dict]] | None = None, again: str = "Search again", auto: bool = False) -> None:
+                   plan: Callable[[], Awaitable[dict]] | None = None, again: str = "Search again", auto: bool = False,
+                   after: Callable[[], Awaitable[None]] | None = None) -> None:
     """A job started from a step: a button with a time estimate, then one line of progress, then the result in place.
-    The job is saved with the guide, so coming back shows it again. auto: start it without a click the first time."""
+    The job is saved with the guide, so coming back shows it again. auto: start it without a click the first time.
+    after: awaited when it finishes, instead of showing the result here.
+
+    When something it rests on has changed, it's run again on arriving at the step if that's quick. Otherwise the old result stays,
+    with a button and the time it takes."""
     box = ui.column().classes("w-full gap-3")
 
-    async def run() -> None:
+    async def run(update: bool = False) -> bool:
+        old, prev = ctx.state.get(key), dict(ctx.state.get("prev") or {})
         try:
             r = await start()
         except api.ApiError as e:
             ui.notify(e.detail, type="warning")
-            return
-        await ctx.save(**{key: r["job_id"]})
+            return False
+        if update and old:
+            prev.setdefault(key, old)
+        else:
+            prev.pop(key, None)
+        await ctx.save(**{key: r["job_id"], "prev": prev})
         await draw()
+        return True
 
-    async def draw() -> None:
+    def takes(p: dict | None) -> float:
+        return ((p or {}).get("prep_eta_s") or (p or {}).get("total_eta_s") or 0) + 5
+
+    def cant(p: dict | None) -> bool:
+        if p and p.get("unavailable"):
+            note("This can't run on this computer yet: " + "; ".join(u["reason"] for u in p["unavailable"]), "error", "red")
+            return True
+        return False
+
+    async def draw(arriving: bool = False) -> None:
         box.clear()
+        ctx.news.pop(key, None)
         j = None
         if ctx.state.get(key):
             try:
                 j = await api.get(f"/jobs/{ctx.state[key]}")
             except api.ApiError:
                 j = None
+        why = ctx.g["outdated"].get(key)
         with box:
             if j and j["status"] in ACTIVE:
                 async def finished(_j: dict) -> None:
+                    if after:
+                        await after()
+                        return
+                    ctx.g = await api.get(f"/guides/{ctx.id}")
                     await draw()
+                    ctx.show_progress()
 
+                if (ctx.state.get("prev") or {}).get(key):
+                    ctx.news[key] = "RescueBox is searching again."
                 StatusLine(j["id"], finished, reveal=False)
                 ui.label("You can leave this page. RescueBox tells you when it's done.").classes("text-sm rb-muted")
                 return
             if j and j["status"] == "succeeded":
+                if ctx.ahead:  # an earlier step comes first, so searching again now would be too soon
+                    await show(j)
+                    return
+                if why:
+                    p = await plan() if plan else None
+                    if arriving and takes(p) <= QUICK_S and not (p or {}).get("unavailable") and await run(update=True):
+                        return
+                    note(f"These results are from before {in_words(why)}.", "update", "amber")
+                    if not cant(p):
+                        with ui.row().classes("items-center gap-3"):
+                            ui.button("Search again", icon="refresh", on_click=lambda: run(update=True)).props("no-caps").classes("rb-primary")
+                            if p:
+                                ui.label(f"Takes about {fmt_eta(takes(p))}").classes("text-sm rb-muted")
+                    if ctx.i not in ctx.standing.drift:  # otherwise the notice on top offers it
+                        ctx.undo_button()
+                    ctx.news[key] = "The search below needs to run again."
+                    await show(j)
+                    return
                 await show(j)
                 ui.button(again, icon="refresh", on_click=run).props("flat no-caps").classes("self-start")
                 return
             if j:
                 note("That didn't finish" + (f": {(j.get('error') or '').splitlines()[0][:200]}" if j.get("error") else ".") + " You can try again.", "error", "red")
             p = await plan() if plan else None
-            if p and p.get("unavailable"):
-                note("This can't run on this computer yet: " + "; ".join(u["reason"] for u in p["unavailable"]), "error", "red")
+            if cant(p):
                 return
             with ui.row().classes("items-center gap-3"):
-                ui.button(button, icon="play_arrow", on_click=run).props("no-caps").classes("rb-primary")
+                ui.button(button, icon="play_arrow", on_click=lambda: run(update=bool((ctx.state.get("prev") or {}).get(key)))).props("no-caps").classes("rb-primary")
                 if p:
-                    ui.label(f"Takes about {fmt_eta((p.get('prep_eta_s') or p.get('total_eta_s') or 0) + 5)}").classes("text-sm rb-muted")
+                    ui.label(f"Takes about {fmt_eta(takes(p))}").classes("text-sm rb-muted")
 
-    await draw()
-    if auto and not ctx.state.get(key):
+    ctx.runs[key] = run
+    await draw(arriving=ctx.arriving)
+    if auto and not ctx.state.get(key) and not ctx.ahead:
         await run()
 
 
@@ -706,6 +921,9 @@ def adder(ctx: Guide, role: str, folder_label: str = "Choose a folder or drive",
                               else f"RescueBox can't read this file. It may be damaged or incomplete. ({e.detail})")
             if not p["n_files"]:
                 return refuse("There are no files in it.")
+            if back := await api.post(f"/guides/{ctx.id}/put-back", {"path": path}):  # taken out by an undo before, and nothing in it has changed
+                await use(back)
+                return True
             label = p["default_label"]
             body = {"kind": kind, "path": path, "case_id": ctx.cid, "guide": ctx.tag, "options": {"md5": True, "pdq": True, "semantic": True}}
             for attempt in (label, f"{label} ({ctx.g['case_number']})", f"{label} ({ctx.g['case_number']}, {datetime.now():%H:%M:%S})"):
@@ -718,10 +936,16 @@ def adder(ctx: Guide, role: str, folder_label: str = "Choose a folder or drive",
             else:
                 return refuse("RescueBox already has files under that name. Rename the folder, then choose it again.")
             watch(r["job_id"], inline=True)
-            await ctx.save(**{role: [*(ctx.state.get(role) or []), r["archive_id"]],
-                              "imports": {**(ctx.state.get("imports") or {}), str(r["archive_id"]): r["job_id"]}})
-            await ctx.redraw()
+            await use(r)
             return True
+
+    async def use(r: dict) -> None:
+        also = {}
+        if role == "evidence" and ctx.state.get("compare") is not None:  # this case's own files are looked in unless they're unticked
+            also["compare"] = [*ctx.state["compare"], r["archive_id"]]
+        await ctx.save(**{role: [*(ctx.state.get(role) or []), r["archive_id"]], **also,
+                          "imports": {**(ctx.state.get("imports") or {}), str(r["archive_id"]): r["job_id"]}})
+        await ctx.redraw()
 
     def picked(path: str) -> None:
         typed.value = path
@@ -799,15 +1023,20 @@ async def b_authorize(ctx: Guide) -> None:
 
         async def keep(e) -> None:
             by = ctx.state.get("owner") or ctx.g.get("investigators") or None
-            await ctx.save(authorized={"by": by, "at": datetime.now().astimezone().isoformat(timespec="seconds")} if e.value else None)
+            await ctx.save(authorized={"by": by, "at": datetime.now().astimezone().isoformat(timespec="seconds"), "archives": ctx.state.get("evidence") or []}
+                           if e.value else None)
 
-        box = ui.checkbox("I'm authorized to view the files in this case", value=bool(ctx.state.get("authorized")), on_change=keep).classes("font-semibold")
+        if ctx.state.get("authorized") and not authorized(ctx.g):
+            sure = set(ctx.state["authorized"].get("archives") or [])
+            ctx.news["authorize"] = ("You confirmed this before you added " + first_few([f"“{a['label']}”" for a in ctx.archives if a["id"] in ctx.evidence and a["id"] not in sure], 3)
+                                     + ". Tick the box again if you may view those files too.")
+        box = ui.checkbox("I'm authorized to view the files in this case", value=authorized(ctx.g), on_change=keep).classes("font-semibold")
 
     async def confirmed() -> bool:
         if not box.value:
             ui.notify("Tick the box to go on", type="warning")
             return False
-        if not ctx.state.get("authorized"):  # the tick is still being saved
+        if not authorized(ctx.g):  # the tick is still being saved
             await keep(box)
         return True
 
@@ -838,17 +1067,25 @@ async def b_process(ctx: Guide) -> None:
                     ui.icon("check_circle" if a["status"] == "ready" else "error").classes("text-2xl " + ("text-green-600" if a["status"] == "ready" else "text-red-600"))
                     ui.label(f"{a['label']}: " + (f"ready, {plural(a['n_files'], 'file')}" if a["status"] == "ready" else "this didn't finish. Add it again in step 1."))
     if busy:
+        ctx.news["process"] = "RescueBox is still processing files."
         note("You can leave this page and do other work. RescueBox shows a message in the corner when it's done.", "notifications")
 
 
 # ---------------------------------------------------------------------------
 # Review: known material, categories, where files were, new material
 # ---------------------------------------------------------------------------
+def list_change(r: dict) -> dict:
+    """What it takes to undo loading a list of hashes."""
+    return {"list": {k: v for k, v in (("name", r["name"]), ("purpose", r["purpose"]), ("new", r["id"]), ("old", r["old"])) if v}}
+
+
 async def b_known(ctx: Guide) -> None:
     if need_files(ctx):
         return
     f = await ctx.facts()
     sets = await api.get("/hash-sets", purpose="known")
+    if sets and ctx.added and (n := (await api.post(f"/cases/{ctx.cid}/facts", {"archives": [a["id"] for a in ctx.added]}))["n_known"]):
+        ctx.news["known"] = f"{plural(n, 'file')} in {ctx.added_names} {'matches' if n == 1 else 'match'} a known list."
     with card(), ui.column().classes("w-full gap-3"):
         title("Known material")
         if sets:
@@ -862,8 +1099,9 @@ async def b_known(ctx: Guide) -> None:
                              f"{plural(f['known_by_set'].get(s['name'], 0), 'match', 'matches')} here").classes("text-sm grow")
 
                     async def remove(s=s) -> None:
-                        await api.delete(f"/hash-sets/{s['id']}")
+                        await api.delete(f"/hash-sets/{s['id']}", keep_old=True)
                         ui.notify(f"Removed the list “{s['name']}”")
+                        await ctx.save(mark="known", change={"list": {"name": s["name"], "purpose": "known", "old": s["id"]}})
                         await ctx.redraw()
 
                     ui.button(icon="delete", on_click=remove).props("flat round dense").tooltip("Remove this list for every case")
@@ -888,11 +1126,12 @@ async def b_known(ctx: Guide) -> None:
                 if path.is_deleted or not path.value:
                     return True
                 try:
-                    r = await api.post("/hash-sets", {"name": name.value or "", "purpose": "known", "path": path.value})
+                    r = await api.post("/hash-sets", {"name": name.value or "", "purpose": "known", "path": path.value, "keep_old": True})
                 except api.ApiError as e:
                     ui.notify(e.detail, type="warning")
                     return False
                 ui.notify(f"{'Updated' if r['updated'] else 'Loaded'} “{r['name']}”: {plural(r['n_hashes'], 'hash', 'hashes')}", type="positive")
+                await ctx.save(mark="known", change=list_change(r))
                 await ctx.redraw()
                 return True
 
@@ -927,6 +1166,8 @@ async def b_review(ctx: Guide) -> None:
     f = await ctx.facts()
     visual = bool(ctx.wf.opts.get("visual_only"))
     left = f["n_unreviewed_visual"] if visual else f["n_unreviewed"]
+    if left:
+        ctx.news["review"] = f"{plural(left, 'file')} left to review."
     n_new = sum(1 for r in await ctx.files(categories=[1]) if any(t["name"] == NEW_TAG for t in r["tags"]))
     with card(), ui.column().classes("w-full gap-3"):
         title("Review and categorize")
@@ -972,10 +1213,17 @@ async def to_text(ctx: Guide, transform: str, key: str, heading: str, count: str
         async def plan() -> dict:
             return p
 
-        async def show(_j: dict) -> None:
-            note("Done. The text is searched with the conversations.", "check_circle", "green")
+        if p["needs_work"]:
+            ctx.news[transform] = f"Some {'recordings' if transform == 'transcribe_audio' else 'documents'} aren't text yet. Turning them into text is optional."
 
-        await job_area(ctx, key, button, start, show, plan, again=again)
+        async def show(_j: dict) -> None:
+            if p["needs_work"]:  # files were added since
+                note("Some of these aren't text yet, so they aren't searched.", "info", "amber")
+            else:
+                note("Done. The text is searched with the conversations.", "check_circle", "green")
+
+        # when it's done, the whole step is drawn again: there's more text for its other parts
+        await job_area(ctx, key, button, start, show, plan, again="Turn the rest into text" if p["needs_work"] else again, after=ctx.redraw)
         if transform == "transcribe_audio":  # a guess at what was said; a document's text is copied as it is
             lead(caution)
         else:
@@ -1049,7 +1297,8 @@ async def b_signs(ctx: Guide) -> None:
         ui.label(f"{plural(n, 'passage')} in {plural(len({r['evidence'] for r in rows}), 'file')}").classes("font-semibold")
         ui.label(f"Chosen for the report: {len(ctx.state.get('passages') or []):,}").classes("text-sm")
         await tags_given(ctx, {r["evidence"] for r in rows})
-        review_button(ctx, "Review the passages", "Conversations with warning signs", job=j, mode="text", picks="passages")
+        new = await ctx.new_results("signs_job", rows, "new file with signs", "new files with signs")
+        review_button(ctx, "Review the passages", "Conversations with warning signs", job=j, mode="text", picks="passages", new=[r["evidence"] for r in rows if r["sha256"] in new])
         ui.label("In Review, tick the passages that belong in the report.").classes("text-sm rb-muted")
         lead("RescueBox looks for words and similar phrases. It misses slang, code words, and other languages, and it flags harmless messages.")
 
@@ -1063,6 +1312,8 @@ async def b_signs(ctx: Guide) -> None:
 async def b_read(ctx: Guide) -> None:
     if not ctx.evidence or not (await ctx.facts())["n_text"]:  # b_signs has said so
         return
+    if ctx.added and (n := (await api.post(f"/cases/{ctx.cid}/facts", {"archives": [a["id"] for a in ctx.added]}))["n_text"]):
+        ctx.news["read"] = f"{plural(n, 'file')} to read in {ctx.added_names}."
     with card(), ui.column().classes("w-full gap-3"):
         title("Read everything")
         ui.label("Read each chat, document, and transcript in order. Mark the ones that matter as relevant, and press N to add a note.").classes("text-sm")
@@ -1080,6 +1331,8 @@ async def b_details(ctx: Guide) -> None:
         return
     rows = await api.post(f"/cases/{ctx.cid}/details", {"archives": ctx.evidence})
     picked = {p["id"] for p in ctx.state.get("details") or []}
+    if n := sum(1 for r in rows if r["archive"] in {a["label"] for a in ctx.added}):
+        ctx.news["details"] = f"{plural(n, 'detail')} found in {ctx.added_names}."
     with card(), ui.column().classes("w-full gap-3"):
         title(f"Details found in the conversations ({len(rows)})")
         if not rows:
@@ -1134,11 +1387,11 @@ async def b_reported(ctx: Guide) -> None:
                 return False
             try:
                 r = await api.post("/hash-sets", {"name": f"Reported files in {ctx.g['case_number']}", "purpose": "reported", "case_id": ctx.cid,
-                                                  "text": text.value or "", "path": path.value or None})
+                                                  "text": text.value or "", "path": path.value or None, "keep_old": True})
             except api.ApiError as e:
                 ui.notify(e.detail, type="warning")
                 return False
-            await ctx.save(hash_set_id=r["id"])
+            await ctx.save(change=list_change(r), hash_set_id=r["id"])
             return True
 
         if sets:
@@ -1161,6 +1414,7 @@ async def b_match(ctx: Guide) -> None:
     async def show(j: dict) -> None:
         rows = await results(j)
         n = sum(1 for r in rows if r["payload"]["signal"] == "exact")
+        await ctx.new_results("match_job", rows)
         if rows:
             note(f"{plural(len(rows), 'match', 'matches')}: {plural(n, 'identical copy', 'identical copies')}, {plural(len(rows) - n, 'edited or re-saved copy', 'edited or re-saved copies')}. "
                  "Check them in the next step.", "check_circle", "green")
@@ -1190,9 +1444,14 @@ async def b_check(ctx: Guide) -> None:
             ui.label("There is nothing to check.").classes("rb-muted")
             return
         done = [(f["verdict"] or {}).get("category") for f in files.values()]
+        if None in done:
+            ctx.news["check"] = f"{plural(done.count(None), 'match', 'matches')} not checked yet."
         ui.label(" · ".join(f"{label}: {done.count(k):,}" for k, label in SAME.items()) + f" · Not checked yet: {done.count(None):,}").classes("text-sm")
         await tags_given(ctx, set(files))
-        review_button(ctx, "Check the matches", "Matches to check", job=j, labels={str(k): label for k, label in SAME.items()}, reference={"caption": "Reported"})
+        new = await ctx.new_results("match_job", rows)
+        if None in done:
+            ctx.news.pop("match_job", None)  # the number not checked yet says more
+        review_button(ctx, "Check the matches", "Matches to check", job=j, new=sorted(new), labels={str(k): label for k, label in SAME.items()}, reference={"caption": "Reported"})
         ui.label("Review shows the reported picture next to each match. “Same picture” marks the file as relevant in this case.").classes("text-sm rb-muted")
         lead("“Identical copy” means the two files are exactly the same. “Edited or re-saved copy” means they look almost the same to RescueBox, which can be wrong.")
 
@@ -1220,21 +1479,40 @@ async def b_query(ctx: Guide) -> None:
     qy = ctx.state.get("query")
     tags = await api.get("/tags")
 
-    async def use(new: dict) -> None:
-        if new["sha256"] != (ctx.state.get("query") or {}).get("sha256"):  # another picture is another search
-            await ctx.save(query=new, tags=None, series=None, series_job=None, faces_job=None)
+    async def use(new: dict) -> bool:
+        """Another picture can show the same child or place, or start another search: only the investigator knows. False: nothing changed."""
+        if new["sha256"] == (ctx.state.get("query") or {}).get("sha256"):
+            return True
+        used = await tags_used(ctx)
+        if used:
+            with page_dialog() as dlg, ui.card().classes("w-[560px] max-w-[95vw]"):
+                ui.label("Do the pictures you tagged belong with this one?").classes("text-xl font-bold")
+                ui.label("So far you tagged " + first_few([f"“{t['name']}” ({plural(t['n_files'], 'file')})" for t in used], 4) + ".")
+                ui.label("If they show the same child or place, keep them in this workflow. If not, leave them out: they keep their tags, but this workflow and its report "
+                         "no longer use them.").classes("text-sm rb-muted")
+                with ui.row().classes("w-full justify-end"):
+                    ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat no-caps")
+                    ui.button("Leave them out", on_click=lambda: dlg.submit("drop")).props("outline no-caps")
+                    ui.button("Keep them", on_click=lambda: dlg.submit("keep")).props("no-caps").classes("rb-primary")
+            choice = await dlg
+            if choice is None:
+                return False
+            if choice == "drop":
+                await ctx.save(mark="tags", query=new, tags=None, series=None, series_job=None, faces_job=None)
+                return True
+        await ctx.save(query=new)
+        return True
 
     async def from_path(path: str) -> bool:
         try:
-            await use(await api.post("/query-image", {"path": path.strip()}))
+            return await use(await api.post("/query-image", {"path": path.strip()}))
         except api.ApiError as e:
             ui.notify(e.detail, type="warning")
             return False
-        return True
 
     async def from_case(f: dict) -> None:
-        await use({"sha256": f["sha256"], "name": f["name"], "md5": f["md5"], "sha1": f["sha1"], "in_rescuebox": True})
-        await ctx.redraw()
+        if await use({"sha256": f["sha256"], "name": f["name"], "md5": f["md5"], "sha1": f["sha1"], "in_rescuebox": True}):
+            await ctx.redraw()
 
     def picked(path: str) -> None:
         async def go() -> None:
@@ -1318,10 +1596,13 @@ async def b_series(ctx: Guide) -> None:
                 ui.label("The child or place may still appear in a case that isn't in this RescueBox, or in a picture that looks too different.").classes("text-sm rb-muted")
         else:
             ui.label(plural(n, "match", "matches")).classes("font-semibold")
+        new = await ctx.new_results("series_job", [f for f in found if "exact" not in f["signals"]])
+        if n and not new and ((ctx.state.get("based") or {}).get(ctx.step.key) or {}).get("query") not in (None, qy["sha256"]):
+            ctx.news["series_job"] = "The matches below are for the new picture."
         if found:
             ref = {"src": qy["preview"]} if qy.get("preview") else {"sha": qy["sha256"]}
             review_button(ctx, "Review the matches" if n else "Open it in Review", "Closest matches to " + ("the tagged pictures" if wider else qy["name"]), job=j, verdicts=False,
-                          reference={"caption": "Your picture", **ref})
+                          reference={"caption": "Your picture", **ref}, new=sorted(new))
             ui.label("In Review, select the ones that belong together, then tag them.").classes("text-sm rb-muted")
         if n:
             lead("These are the pictures that look most like yours. They may show someone or somewhere else. " + FACE_LEAD)
@@ -1335,8 +1616,19 @@ async def b_series(ctx: Guide) -> None:
                 ui.label(qy["name"]).classes("text-sm rb-muted break-all")
                 for t in used:
                     ui.label(f"Tagged “{t['name']}”: {plural(t['n_files'], 'file')}").classes("text-sm")
-        params = {"query_tags": [t["id"] for t in used]} if used else {"query_sha": qy["sha256"]} if qy["in_rescuebox"] else {"query_image": qy["path"]}
-        await job_area(ctx, "series_job", "Find the closest matches", **tool_job(ctx, "closest_matches", {"kind": "all", "id": 0}, params), show=show,
+
+        async def params() -> dict:
+            """From the picture, or from the pictures tagged so far. After a change, the way it was searched last, unless the picture itself is new."""
+            by_tags = bool(used)
+            if used and ctx.g["outdated"].get("series_job"):
+                last = await api.get(f"/jobs/{ctx.state['series_job']}")
+                by_tags = ctx.state["basis"]["series_job"].get("query") == qy["sha256"] and bool((last["params"].get("params") or {}).get("query_tags"))
+            return {"query_tags": [t["id"] for t in used]} if by_tags else {"query_sha": qy["sha256"]} if qy["in_rescuebox"] else {"query_image": qy["path"]}
+
+        async def job(what: str) -> dict:
+            return await tool_job(ctx, "closest_matches", {"kind": "all", "id": 0}, await params())[what]()
+
+        await job_area(ctx, "series_job", "Find the closest matches", lambda: job("start"), show, lambda: job("plan"),
                        again="Search again with the tagged pictures" if used else "Search again", auto=True)
 
 
@@ -1363,7 +1655,8 @@ async def b_faces(ctx: Guide) -> None:
                 return
             ui.label(plural(len(rows), "possible link")).classes("font-semibold")
             await tags_given(ctx, {r["sha256"] for r in rows})
-            review_button(ctx, "Review the photos", "Everyday photos with a similar face", job=j, reference={"caption": "Tagged picture"})
+            new = await ctx.new_results("faces_job", rows, "new link", "new links")
+            review_button(ctx, "Review the photos", "Everyday photos with a similar face", job=j, reference={"caption": "Tagged picture"}, new=sorted(new))
             lead(FACE_LEAD)
 
         await job_area(ctx, "faces_job", "Search this case's photos", **tool_job(ctx, "match_set", ctx.scope, params), show=show)
@@ -1394,7 +1687,8 @@ async def b_clues(ctx: Guide) -> None:
             ui.label(f"{plural(len(rows), 'picture')} for “{ctx.state.get('clue')}”").classes("font-semibold")
             if rows:
                 await tags_given(ctx, {r["sha256"] for r in rows})
-                review_button(ctx, "Review the pictures", f"Best matches for “{ctx.state.get('clue')}”", job=j)
+                new = await ctx.new_results("clue_job", rows, "new picture", "new pictures")
+                review_button(ctx, "Review the pictures", f"Best matches for “{ctx.state.get('clue')}”", job=j, new=sorted(new))
                 lead("The closest pictures come first, even when none of them really shows it.")
             else:
                 ui.label("No picture came close. Try other words, or describe something simpler.").classes("rb-muted")
@@ -1419,9 +1713,10 @@ async def b_ai_check(ctx: Guide) -> None:
         clear = len(rows) - len(look)
         ui.label(f"{plural(len(rows), 'picture')} checked").classes("font-semibold")
         ui.label(f"Signs of AI generation or editing: {signs:,} · Unclear: {len(rows) - signs - clear:,} · No signs found: {clear:,}").classes("text-sm")
+        new = await ctx.new_results("ai_job", rows, "new picture checked", "new pictures checked")
         if look:
             await tags_given(ctx, set(look))
-            await choose_images(ctx, "Review the pictures", [r["sha256"] for r in rows], {r["sha256"]: r["payload"]["prediction"] for r in rows}, [])
+            await choose_images(ctx, "Review the pictures", [r["sha256"] for r in rows], {r["sha256"]: r["payload"]["prediction"] for r in rows}, [], new=sorted(new))
             ui.label("In Review, tick the pictures you want to find related photos of."
                      + (" It leaves out those with no signs until you ask for them. The report lists them all." if clear else "")).classes("text-sm rb-muted")
         else:
@@ -1433,11 +1728,12 @@ async def b_ai_check(ctx: Guide) -> None:
         await job_area(ctx, "ai_job", "Check them", **tool_job(ctx, "deepfakes", ctx.scope, {"show": "all"}), show=show, again="Check again")
 
 
-async def choose_images(ctx: Guide, text: str, shas: list[str], found: dict[str, str], picked: list[str], flat: bool = False) -> None:
+async def choose_images(ctx: Guide, text: str, shas: list[str], found: dict[str, str], picked: list[str], flat: bool = False,
+                        new: list[str] | None = None) -> None:
     """Opens Review on the reported images, to tick the ones to search for. Those with no signs are behind a switch there."""
     clear = [s for s in shas if found.get(s) == "likely real"]
     review_button(ctx, text, "Pictures that may be AI-generated or edited" if found else "Reported images", job={"id": ctx.state["ai_job"]} if found else None, shas=shas,
-                  tucked={"shas": clear, "label": "with no signs found"}, search={"key": "query_shas", "step": "original", "done": "check" if ctx.step.key == "check" else None}, picked=picked, flat=flat)
+                  tucked={"shas": clear, "label": "with no signs found"}, search={"key": "query_shas", "step": "original", "done": "check" if ctx.step.key == "check" else None}, picked=picked, flat=flat, new=new or [])
 
 
 async def b_images(ctx: Guide) -> None:
@@ -1537,16 +1833,14 @@ async def compare_block(ctx: Guide, key: str, heading: str, about: str, button: 
         labels = {a["id"]: a["label"] for a in ctx.everywhere}
         if where := [labels[i] for i in j["scope"].get("archives") or [] if i in labels]:
             ui.label("Looked in: " + first_few(where, 4)).classes("text-sm rb-muted")
-        was = ((j.get("params") or {}).get("params") or {}).get("query_shas")
-        if sorted(j["scope"].get("archives") or []) != sorted(ctx.role("compare")) or (was is not None and was != sorted(ctx.looking_for)):
-            note("You've changed what to search for or where to look since this search. Click “Search again” to use your changes.", "update", "amber")
         if not rows:
             ui.label(empty).classes("rb-muted")
             return
         ui.label(plural(len(rows), "match", "matches")).classes("font-semibold")
         await tags_given(ctx, {r["sha256"] for r in rows})
+        new = await ctx.new_results(key, rows)
         review_button(ctx, "Review the matches", name, job=j, verdicts=False,
-                      reference={"caption": "Reported image"})
+                      reference={"caption": "Reported image"}, new=sorted(new))
         lead(caution)
 
     ctx.searches.append(draw)
@@ -1575,7 +1869,9 @@ async def b_report(ctx: Guide) -> None:
     with card(), ui.column().classes("w-full gap-3"):
         title(ctx.wf.result)
         missing = [s for s in ctx.wf.steps[:-1] if s.key not in ctx.g["done"]]
-        if missing:
+        if ctx.ahead:
+            ui.label("You can create a new report once you've gone through the earlier steps again." + (" The last one still opens." if ctx.state.get("report_job") else ""))
+        elif missing:
             note("Not marked done yet: " + "; ".join(s.title for s in missing) + ". You can still create the report.", "checklist", "amber")
         if ctx.evidence and key in ("tip", "device"):
             f = await ctx.facts()
@@ -1588,12 +1884,15 @@ async def b_report(ctx: Guide) -> None:
 
         async def show(j: dict) -> None:
             path = j["result_summary"]["path"]
+            if ctx.g["report_old"] and not ctx.ahead:
+                note("You've made changes since this report. Create it again to include them.", "update", "amber")
             note(f"Saved as {PurePath(path).name} ({ago(j['finished_at'])}).", "description", "green")
             with ui.row().classes("gap-2"):
                 ui.button("Open the report", icon="open_in_new", on_click=lambda: open_file(path)).props("no-caps").classes("rb-primary")
                 ui.button("Show the file", icon="folder_open", on_click=lambda: open_folder(path)).props("outline no-caps")
 
-        await job_area(ctx, "report_job", "Create it", start, show, again="Create it again with the latest changes")
+        if not ctx.ahead or ctx.state.get("report_job"):
+            await job_area(ctx, "report_job", "Create it", start, show, again="Create it again with the latest changes")
         ui.label("The report contains no images. It opens in your web browser, where you can print it or save it as a PDF.").classes("text-sm rb-muted")
         if key in ("tip", "device", "reported"):
             with ui.row().classes("items-center gap-1 text-sm rb-muted"):

@@ -15,7 +15,7 @@ from typing import Any
 
 from PIL import ExifTags, Image, ImageOps
 
-from rb.workspace import hash_sets, texts
+from rb.workspace import guide_changes, guide_undo, hash_sets, texts
 from rb.workspace.db import jdump, q, q1, x
 from rb.workspace.guided_tools import SIGNS, evidence_text, line_at, read
 from rb.workspace.scope import content_path, scope_archives
@@ -47,15 +47,20 @@ def listing(open_only: bool = True) -> list[dict]:
     return q(_SELECT + (" WHERE g.finished_at IS NULL" if open_only else "") + " ORDER BY g.updated_at DESC")
 
 
-def update(gid: int, step: str | None = None, done: dict | None = None, state: dict | None = None, finished: bool | None = None) -> dict:
-    """done / state: keys to merge into what is saved (a null value removes the key)."""
-    get(gid)
+def update(gid: int, step: str | None = None, done: dict | None = None, state: dict | None = None, finished: bool | None = None,
+           keep: list[str] | None = None, mark: str | None = None, change: dict | None = None) -> dict:
+    """done / state: keys to merge into what is saved (a null value removes the key). keep: searches whose results the user keeps
+    although they're out of date. mark: "known" or "tags", when the step that decides them has changed them (guide_changes).
+    change: what undoing that would need to know (guide_undo)."""
+    old = get(gid)
     x(
         "UPDATE guides SET step = coalesce(CAST(:s AS text), step), done = jsonb_strip_nulls(done || CAST(:d AS jsonb)), "
         "state = jsonb_strip_nulls(state || CAST(:st AS jsonb)), updated_at = now(), "
         "finished_at = CASE WHEN CAST(:f AS bool) IS NULL THEN finished_at WHEN :f THEN now() ELSE NULL END WHERE id = :i",
         i=gid, s=step, d=jdump(done or {}), st=jdump(state or {}), f=finished,
     )
+    guide_changes.record(get(gid), [k for k, v in (done or {}).items() if v], [k for k, v in (state or {}).items() if v], keep or [], mark)
+    guide_undo.remember(old, get(gid), state or {}, change or {})
     return get(gid)
 
 
@@ -96,6 +101,7 @@ def change_case(gid: int, case_id: int, step: str, move_files: bool = False) -> 
 
 def delete(gid: int) -> None:
     x("DELETE FROM guides WHERE id = :i", i=gid)
+    hash_sets.drop_set_aside()
 
 
 # ---------------------------------------------------------------------------

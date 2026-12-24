@@ -134,7 +134,7 @@ def _live() -> bool:
     return ui.context.client.has_socket_connection
 
 
-def _unwatch(job_id: int) -> None:
+def unwatch(job_id: int) -> None:
     app.storage.user["watch_jobs"] = [i for i in app.storage.user.get("watch_jobs", []) if i != job_id]
 
 
@@ -181,11 +181,11 @@ def header_widgets() -> None:
             try:
                 j = await api.get(f"/jobs/{jid}")
             except api.ApiError:
-                _unwatch(jid)
+                unwatch(jid)
                 continue
             if j["status"] in ACTIVE:
                 continue
-            _unwatch(jid)
+            unwatch(jid)
             if jid not in inline:
                 toast(j)
 
@@ -258,7 +258,7 @@ class StatusLine:
         if j["status"] not in ACTIVE:
             self.finished = True
             self.timer.deactivate()
-            _unwatch(self.job_id)
+            unwatch(self.job_id)
             if self.on_done:
                 r = self.on_done(j)
                 if hasattr(r, "__await__"):
@@ -318,7 +318,7 @@ async def job_page(jid: int) -> None:
 
             async def done(jj: dict) -> None:
                 if _live():
-                    _unwatch(jid)  # seen here; no toast needed
+                    unwatch(jid)  # seen here; no toast needed
                 outcome.clear()
                 with outcome:
                     ok = jj["status"] == "succeeded"

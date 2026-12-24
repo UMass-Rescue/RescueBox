@@ -299,8 +299,8 @@ def prep_dialog(plan: dict, tool_title: str, on_run: Callable[[], Any], tool_eta
 # ---------------------------------------------------------------------------
 # Tagging
 # ---------------------------------------------------------------------------
-async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None, tag: int | None = None, on_tag: Callable[[int], Any] | None = None) -> None:
-    """tag: the existing tag offered first. on_tag: awaited with the tag's id, before on_done."""
+async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None, tag: int | None = None, on_tag: Callable[[int, list[str]], Any] | None = None) -> None:
+    """tag: the existing tag offered first. on_tag: awaited with the tag's id and the files that didn't have it yet, before on_done."""
     if not shas:
         ui.notify("Select files first", type="warning")
         return
@@ -324,11 +324,11 @@ async def tag_dialog(shas: list[str], on_done: Callable[[], Any] | None = None, 
             else:
                 ui.notify("Choose or type a tag", type="warning")
                 return
-            await api.post(f"/tags/{tid}/files", {"sha256s": shas})
+            r = await api.post(f"/tags/{tid}/files", {"sha256s": shas})
             dlg.close()
             ui.notify(f"{len(shas)} file(s) tagged '{name}'", type="positive")
             if on_tag:
-                await on_tag(tid)
+                await on_tag(tid, r["new"])
             if on_done:
                 r = on_done()
                 if hasattr(r, "__await__"):

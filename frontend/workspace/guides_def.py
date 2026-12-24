@@ -151,3 +151,64 @@ WORKFLOWS: dict[str, Workflow] = {w.key: w for w in [
                  "It supports preservation requests and legal process to the right companies.", ("report",), ("DET-18",)),
         ], {"signs": ["threat", "payment", "images", "age", "secrecy", "meet"]}),
 ]}
+
+
+# ---------------------------------------------------------------------------
+# Going back: which steps to go through again
+# ---------------------------------------------------------------------------
+# Which block makes each choice that later steps build on (the names are guide_changes.CHOICES), and which one runs each search.
+MADE_IN = {"evidence": ("evidence", "evidence_optional"), "known": ("known",), "reported": ("reported",), "query": ("query",),
+           "tags": ("series",), "looking_for": ("ai_check",)}
+SEARCH = {"signs": "signs_job", "match": "match_job", "series": "series_job", "faces": "faces_job", "clues": "clue_job", "ai_check": "ai_job",
+          "original": "original_job", "person": "person_job"}
+
+
+def made_in(wf: Workflow, choice: str) -> int | None:
+    """The step that makes this choice, if the workflow has one."""
+    return next((i for i, s in enumerate(wf.steps) if set(s.blocks) & set(MADE_IN.get(choice, ()))), None)
+
+
+@dataclass
+class Standing:
+    """What a change in an earlier step means for the others."""
+    drift: dict[int, list[str]]  # step -> what changed in an earlier step since it was done
+    stale: dict[int, list[str]]  # the same, with the steps whose own search is out of date
+
+    @property
+    def first(self) -> int | None:
+        """Where to continue from."""
+        return min(self.stale, default=None)
+
+    @property
+    def why(self) -> list[str]:
+        return list(dict.fromkeys(w for i in sorted(self.stale) for w in self.stale[i]))
+
+
+def standing(wf: Workflow, g: dict) -> Standing:
+    """A step is gone through again when a choice made in an earlier step has changed since it was done, or when its own search
+    is out of date. A choice never affects the steps before it: tagging a photo while looking for clues doesn't reopen the search for faces."""
+    drift: dict[int, list[str]] = {}
+    stale: dict[int, list[str]] = {}
+    for i, s in enumerate(wf.steps):
+        changed = {choice for choice, _ in g["drift"].get(s.key, [])}
+        why = [text for choice, text in g["drift"].get(s.key, []) if (at := made_in(wf, choice)) is not None and at < i]
+        if why:
+            drift[i] = why
+        own = [t for b in s.blocks for t in g["outdated"].get(SEARCH.get(b, ""), [])]
+        if "evidence" in changed:  # said once: what to search for, and where, follow from the files
+            own = [t for t in own if not any(t.startswith(w) for w in why) and not t.startswith("the images to search for")]
+        if why or own:
+            stale[i] = list(dict.fromkeys(why + own))
+    if stale and (g["report_old"] or wf.steps[-1].key in g["done"]):  # the report comes after whatever is gone through again
+        stale.setdefault(len(wf.steps) - 1, list(dict.fromkeys(w for i in sorted(stale) for w in stale[i])))
+    return Standing(drift, stale)
+
+
+def in_words(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1] if parts else ""
+
+
+def steps_in_words(steps: list[int]) -> str:
+    """"step 5", "steps 2 and 3", "steps 2 to 5". Counted from 0, said from 1."""
+    a, b = min(steps) + 1, max(steps) + 1
+    return f"step {a}" if a == b else f"steps {a} {'and' if b == a + 1 else 'to'} {b}"

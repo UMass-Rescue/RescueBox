@@ -16,6 +16,7 @@ from nicegui import app, ui
 
 from frontend.workspace import client as api
 from frontend.workspace.components import ScopePicker, file_facts, tag_dialog
+from frontend.workspace.guides_def import WORKFLOWS
 from frontend.workspace.jobs_ui import StatusLine, open_file
 from frontend.workspace.shell import break_reminder, card, fmt_eta, frame, raw
 
@@ -301,7 +302,9 @@ async def review_session(sid: int, blur: int | None = None, blur_text: int | Non
     opts = sess.get("options") or {}
     results = bool(opts.get("results"))  # what a search found, in its order
     cat = {k: ((opts.get("labels") or {}).get(str(k), name), vc) for k, (name, vc) in CAT.items()}
-    gstate: dict = (await api.get(f"/guides/{guide}"))["state"] if guide else {}
+    gdata: dict = await api.get(f"/guides/{guide}") if guide else {}
+    gstate: dict = gdata.get("state") or {}
+    new_here = set(opts.get("new") or [])  # found since a change in an earlier step of the workflow
     search = opts.get("search") if guide else None  # the ticked files can be searched for in a later step of the workflow
     defaults = {s["key"]: s["value"] for s in await api.get("/settings")}
     if blur is None or blur_text is None:
@@ -440,13 +443,15 @@ async def review_session(sid: int, blur: int | None = None, blur_text: int | Non
         ui.checkbox(value=sha in picked, on_change=lambda e: pick(sha, e.value)).props("dense").classes("pick").tooltip("Select").on(
             "click", js_handler="(e) => e.stopPropagation()")  # selecting doesn't open the item
 
-    async def remember(tag_id: int) -> None:
+    async def remember(tag_id: int, new: list[str]) -> None:
         """The workflow remembers which tags were used: later steps and the report use them."""
         nonlocal gstate
         if guide:
             gstate = (await api.get(f"/guides/{guide}"))["state"]
             used = gstate.get("tags") or ([gstate["series"]["tag_id"]] if gstate.get("series") else [])
-            gstate = (await api.patch(f"/guides/{guide}", {"state": {"tags": [t for t in used if t != tag_id] + [tag_id]}}))["state"]
+            made_here = "series" in next((s.blocks for s in WORKFLOWS[gdata["workflow"]].steps if s.key == step), ())  # later steps build on these
+            gstate = (await api.patch(f"/guides/{guide}", {"state": {"tags": [t for t in used if t != tag_id] + [tag_id]}, **(
+                {"mark": "tags", "change": {"tagged": {"id": tag_id, "files": new}}} if made_here else {})}))["state"]
 
     async def tag_items(items: list[dict]) -> None:
         async def done() -> None:
@@ -489,6 +494,8 @@ async def review_session(sid: int, blur: int | None = None, blur_text: int | Non
         head += f'<span class="text-xs rb-muted">{esc(it["archive"])}</span>'
         if len(it["members"]) > 1:
             head += f'<span class="rb-badge">×{len(it["members"])}</span>'
+        if it["sha"] in new_here:
+            head += '<span class="rb-new">New</span>'
         if it["verdict"]:
             name, vc = cat[it["verdict"]]
             head += f'<span class="rb-vchip {vc}">{it["verdict"]} {name}{" ↻" if it["propagated"] else ""}</span>'
@@ -584,6 +591,8 @@ async def review_session(sid: int, blur: int | None = None, blur_text: int | Non
                     if it["verdict"]:
                         name, vc = cat[it["verdict"]]
                         raw(f'<span class="rb-vchip {vc}">{it["verdict"]} {name}{" ↻" if it["propagated"] else ""}</span>')
+                    if it["sha"] in new_here:
+                        raw('<span class="rb-new tile">New</span>')
                     why = " · ".join((it.get("match") or {}).get("how") or [])
                     if why or it.get("tags"):
                         tags = ", ".join(it.get("tags") or [])

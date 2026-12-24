@@ -71,6 +71,37 @@ async def test_completed_task_can_be_reopened(user: User) -> None:
             await c.delete(f"{API}/guides/{g['id']}")
 
 
+async def test_changing_an_earlier_step_reopens_the_later_ones(user: User) -> None:
+    async with httpx.AsyncClient() as c:
+        g = (await c.post(f"{API}/guides", json={"workflow": "victim", "case_id": 1, "step": "query"})).json()
+        try:
+            async def patch(**body) -> dict:
+                return (await c.patch(f"{API}/guides/{g['id']}", json=body)).json()
+
+            pic = {"sha256": "a" * 64, "name": "first.jpg", "md5": "", "sha1": "", "in_rescuebox": False, "path": "/none", "preview": "data:,"}
+            await patch(state={"query": pic}, done={k: "2026-12-23T10:00:00" for k in ("query", "series", "faces")})
+            await user.open(f"/guide/{g['id']}?step=query")
+            await user.should_see("Your picture", retries=20)
+            await user.should_not_see("Go through steps")  # looking back changes nothing
+            await patch(state={"query": {**pic, "sha256": "b" * 64, "name": "second.jpg"}})
+            await user.open(f"/guide/{g['id']}?step=query")
+            await user.should_see("You chose another picture. Go through steps 2 and 3 again", retries=20)
+            await user.open(f"/guide/{g['id']}?step=faces")  # looking ahead is fine, and leads back
+            await user.should_see("Continue from step 2", retries=20)
+            await user.should_see("Undo choosing “second.jpg”")
+            await patch(state={"query": {**pic, "sha256": "c" * 64, "name": "third.jpg"}})
+            await user.open(f"/guide/{g['id']}?step=query")
+            await user.should_see("Undo choosing “third.jpg”", retries=20)  # only the latest change, and it says which one
+            user.find("Undo choosing “third.jpg”").click()
+            await user.should_see("Undo choosing “second.jpg”", retries=20)
+            user.find("Undo choosing “second.jpg”").click()
+            await user.should_not_see("Go through steps", retries=20)  # nothing to go through again
+            now = (await c.get(f"{API}/guides/{g['id']}")).json()
+            assert now["state"]["query"] == pic and not now["drift"] and now["undo"] is None
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+
+
 async def test_every_workflow_offers_a_new_case_first(user: User) -> None:
     from frontend.workspace.guides_def import WORKFLOWS
 

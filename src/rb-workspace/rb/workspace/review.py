@@ -411,7 +411,8 @@ def session_for_results(case_id: int, job_id: int | None = None, shas: list[str]
     options: title; labels (other words for the categories); reference ({"caption", "sha" or "src"}: a picture shown next to
     each one, instead of the one it matched); picks (the list in a guided workflow that chosen passages go to);
     tucked ({"shas", "label"}: files left out until the reviewer asks to see them); search ({"key", "step", "done"}: offers to search
-    for the ticked files, saved in the workflow as key, in that step); picked (files ticked to begin with).
+    for the ticked files, saved in the workflow as key, in that step); picked (files ticked to begin with); new (files
+    marked New, because the search before didn't find them).
     """
     matches: dict[str, dict] = {}
     if job_id:

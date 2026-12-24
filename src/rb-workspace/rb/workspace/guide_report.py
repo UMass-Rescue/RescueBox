@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from html import escape
 
-from rb.workspace import guides, settings
+from rb.workspace import guide_changes, guides, settings, texts
 from rb.workspace.db import q
 from rb.workspace.exporters import EXPORTERS, Exporter, _case_of, _stamp
 from rb.workspace.guided_tools import MATCH
@@ -123,8 +123,15 @@ def authorization(g: dict) -> str:
         + (f" Reference: {e(a['ref'])}." if a.get("ref") else ""))
 
 
+def in_evidence(g: dict, items: list[dict]) -> list[dict]:
+    """Without those from files that were taken out of the workflow. They're kept, and count again if the files are put back."""
+    ev = guides.evidence(g["case_id"], g["state"].get("evidence"))
+    roots = texts.roots([r["sha256"] for r in items if r.get("sha256")])
+    return [r for r in items if not r.get("sha256") or r["sha256"] in ev or any(s in ev for s in roots.get(r["sha256"]) or [])]
+
+
 def passages(g: dict, title: str) -> str:
-    picked = g["state"].get("passages") or []
+    picked = in_evidence(g, g["state"].get("passages") or [])
     return f"<h2>{title}</h2>" + p("The investigator chose these passages. RescueBox suggested them by searching for words and similar phrases, "
                                    "so it may have missed others.") + table(
         ["Why it matters", "What was said", "File"], [[h["label"], h["text"], h.get("file", "")] for h in picked])
@@ -132,7 +139,7 @@ def passages(g: dict, title: str) -> str:
 
 def conversations(g: dict) -> str:
     title = "Conversations that may involve children"
-    if g["state"].get("passages"):
+    if in_evidence(g, g["state"].get("passages") or []):
         return passages(g, title)
     ran = q("SELECT 1 FROM jobs WHERE id = :j AND status = 'succeeded'", j=g["state"].get("signs_job") or 0)
     return f"<h2>{title}</h2>" + p("RescueBox searched the text for warning signs. The investigator didn't choose any passages for this report. The search can miss things."
@@ -253,7 +260,7 @@ def altered(cid: int, g: dict) -> str:
 
 
 def record(g: dict) -> str:
-    rows = g["state"].get("details") or []
+    rows = in_evidence(g, g["state"].get("details") or [])
     rows = sorted(rows, key=lambda r: r.get("date") or r.get("file_date") or "")
     by: dict[str, list[str]] = {}
     for r in rows:
@@ -270,6 +277,11 @@ def record(g: dict) -> str:
                    "date formats. Where a message has no date, the date saved with the file is shown, and it may not be when the message was sent.")
 
 
+def not_updated(g: dict) -> str:
+    out = guide_changes.left_out(g)
+    return "<h2>Searches that weren't updated</h2>" + "".join(p(e(t)) for t in out) if out else ""
+
+
 def build(g: dict) -> str:
     cid, wf, st = g["case_id"], g["workflow"], g["state"]
     ev = st.get("evidence")
@@ -281,7 +293,8 @@ def build(g: dict) -> str:
         "altered": lambda: altered(cid, g),
         "sextortion": lambda: record(g) + passages(g, "Passages chosen while reading the conversations"),
     }[wf]()
-    archives = q("SELECT label, source_path, device_name, ingested_at FROM archives WHERE id = ANY(:a) ORDER BY id", a=guides.originals(cid))
+    used = None if ev is None else [*ev, *(st.get("reported") or []), *(st.get("compare") or [])]
+    archives = q("SELECT label, source_path, device_name, ingested_at FROM archives WHERE id = ANY(:a) ORDER BY id", a=guides.originals(cid, used))
     who = " · ".join(x for x in (g["investigators"], settings.get("reviewer_name")) if x)
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
@@ -290,7 +303,7 @@ def build(g: dict) -> str:
         "h1{margin-bottom:4px}h2{margin-top:32px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #cbd5e1;padding:6px 8px;"
         "font-size:13px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f1f5f9;overflow-wrap:normal}.m{color:#64748b}</style></head><body>"
         f"<h1>{TITLES[wf]}</h1><p class='m'>Case {e(g['case_number'])}{' · ' + e(who) if who else ''} · {datetime.now():%Y-%m-%d %H:%M}</p>"
-        + body + "<h2>Evidence used</h2>" + table(["Name in RescueBox", "Device", "Added from", "Added on"], [
+        + not_updated(g) + body + "<h2>Evidence used</h2>" + table(["Name in RescueBox", "Device", "Added from", "Added on"], [
             [a["label"], a["device_name"] or "—", a["source_path"], day(a["ingested_at"])] for a in archives])
         + p("<span class='m'>Prepared with RescueBox (spike version). RescueBox only reads the evidence and doesn't change it. Check this report against "
             "the evidence before you rely on it.</span>") + "</body></html>")

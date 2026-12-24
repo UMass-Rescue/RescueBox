@@ -34,6 +34,13 @@ where you left off*; finished ones are under **Completed tasks**, where they can
   (`hash_sets.py`), matching a set of files against others, listing the
   closest matches to a picture, and finding warning signs in text (`guided_tools.py`), and photo
   details and contact details (`guides.py`).
+* **Going back.** Any step can be opened at any time. When a choice changes (files, reported files, the starting picture, tags given
+  while finding matches, …), the steps after it lose their checkmark and are gone through again with Next: quick searches run again by
+  themselves, slow ones ask first, and what's new is counted and marked *New* in Review. Jumping ahead shows the old results and leads back
+  to where to continue. Undoing the change brings the checkmarks back. Until something is run again, the notice also
+  has a button that takes back the latest change and names it, such as *Undo adding “Phone”* (`guide_undo.py`); pressing it again goes one change further back. Categories, tags and notes are never dropped. A search that is
+  knowingly not run again is named in the report. `guide_changes.py` saves what each step and search was based on; `standing()` in
+  `guides_def.py` knows the order of the steps.
 * Steps that find files open them in Review (`review_button` in `pages_guided.py`, `POST /review/results`). Review shows why each file is there, next to the
   picture it matched, and offers bulk tagging; **Back to your steps** returns to the step. A tag on a transcript goes to its recording.
 * Known files are filtered out of the review but still counted. Every automatic result is labeled *A lead, not proof*.

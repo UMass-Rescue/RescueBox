@@ -124,3 +124,59 @@ def test_a_picture_without_faces_is_not_an_error(monkeypatch):
     monkeypatch.setitem(features._cache, "faces", lambda *a, **k: (False, [ValueError("bad model")]))
     with pytest.raises(RuntimeError, match="bad model"):
         features.detect_faces([Path("room.jpg")], 0.7)
+
+
+def _guide(drift=None, outdated=None, done=(), report_old=False):
+    return {"drift": drift or {}, "outdated": outdated or {}, "done": dict.fromkeys(done, "2026-12-23"), "report_old": report_old}
+
+
+def test_a_change_reopens_only_the_steps_after_it():
+    from frontend.workspace.guides_def import WORKFLOWS, standing, steps_in_words
+
+    wf = WORKFLOWS["victim"]  # query, series, faces, clues, result
+    steps = [s.key for s in wf.steps]
+    # another picture was chosen in step 1
+    now = standing(wf, _guide({k: [["query", "you chose another picture"]] for k in steps}, done=steps))
+    assert sorted(now.stale) == [1, 2, 3, 4] and now.first == 1 and now.why == ["you chose another picture"]
+    # pictures were tagged in step 2: that step itself isn't reopened
+    now = standing(wf, _guide({k: [["tags", "you changed which pictures are tagged"]] for k in steps}, done=steps))
+    assert sorted(now.stale) == [2, 3, 4]
+    # nothing changed, or only something the report shows
+    assert standing(wf, _guide(done=steps)).first is None
+    assert standing(wf, _guide(done=steps, report_old=True)).first is None
+    # a search that is out of date reopens its own step and the report, and steps never done stay as they are
+    now = standing(WORKFLOWS["altered"], _guide(outdated={"original_job": ["you added “x” to the places to look"]}, done=["add", "check", "original"], report_old=True))
+    assert sorted(now.stale) == [2, 3] and not now.drift
+    assert [steps_in_words(s) for s in ([4], [1, 2], [1, 2, 3])] == ["step 5", "steps 2 and 3", "steps 2 to 4"]
+
+
+def test_changes_are_said_in_words():
+    from rb.workspace.guide_changes import CHOICES, compare
+
+    was = {"evidence": {"1": "Laptop", "2": "Phone"}, "query": "a"}
+    say = lambda cur: [p for _, p in compare(was, cur, CHOICES)]  # noqa: E731
+    assert say({"evidence": {"2": "Phone, renamed", "1": "Laptop"}, "query": "a", "tags": None}) == []
+    assert say({"evidence": {"1": "Laptop", "3": "Tablet", "4": "Drive"}, "query": "a"}) == [
+        ("you added “Tablet” and “Drive”", "“Tablet” and “Drive” were added"), ("you removed “Phone”", "“Phone” was removed")]
+    assert say({**was, "query": "b"})[0][0] == "you chose another picture"
+    # which images to search for follows from the files, so it isn't said twice
+    assert [k for k, _ in compare({"evidence": {}, "looking_for": "x"}, {"evidence": {"1": "A"}, "looking_for": "y"}, CHOICES)] == ["evidence"]
+
+
+def test_undo_names_the_one_change_it_takes_back():
+    from rb.workspace.guide_undo import _reloaded, says
+
+    none = {"evidence": {}, "compare": {}, "reported": None}
+    say = lambda choice, was, cur, state=None, **change: says(choice, {}, state or {}, {**none, **was}, {**none, **cur}, change)  # noqa: E731
+    a, ab = {"1": "Laptop"}, {"1": "Laptop", "2": "Phone"}
+    assert say("evidence", {"evidence": a}, {"evidence": ab}) == "adding “Phone”"  # not the laptop, which was there before
+    assert say("evidence", {"evidence": ab}, {"evidence": a}) == "removing “Phone”"
+    assert say("compare", {"compare": a}, {"compare": ab}) == "adding “Phone” to the places to look"
+    assert say("reported", {}, {"reported": {"files": a}}) == "adding “Laptop” to the reported files"
+    assert say("reported", {"reported": {"hashes": "x"}}, {"reported": {"hashes": "y"}}) == "replacing the hashes"
+    assert say("query", {}, {}, {"query": {"name": "b.jpg"}}) == "choosing “b.jpg”"
+    assert say("looking_for", {}, {}, {"query_shas": ["x"]}) == "choosing 1 image to search for"
+    assert [say("known", {}, {}, list={"name": "NCMEC", **ids}) for ids in ({"new": 2}, {"new": 2, "old": 1}, {"old": 1})] == [
+        "loading the list “NCMEC”", "updating the list “NCMEC”", "removing the list “NCMEC”"]
+    # loading the same list again isn't a change: undoing the first load then removes the new copy
+    assert _reloaded([{"id": "a"}, {"id": "b", "list": {"new": 1}}], 1, 2) == [{"id": "a"}, {"id": "b", "list": {"new": 2}}]

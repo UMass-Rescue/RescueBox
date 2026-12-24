@@ -58,6 +58,8 @@ body {{ background: #f8fafc; }}
 .rb-row-main {{ min-width: 0; flex: 1; }}
 .rb-row-head {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
 .rb-row-head .name {{ font-weight: 600; overflow-wrap: anywhere; }}
+.rb-new {{ background: #b45309; color: white; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }}
+.rb-new.tile {{ position: absolute; top: 28px; left: 6px; }}
 .rb-row .rb-vchip, .rb-row .rb-badge {{ position: static; white-space: nowrap; }}
 .rb-snip {{ font-size: 13px; color: #334155; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }}
 .rb-snip.none {{ color: #94a3b8; font-style: italic; }}
