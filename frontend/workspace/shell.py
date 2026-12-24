@@ -210,31 +210,57 @@ def page_dialog() -> ui.dialog:
 
 
 BREAK_GAP_S = 600  # away this long counts as a break
+BREAK_CHECK_S = 30
 
 
 def break_reminder(minutes: int) -> None:
-    """Suggest a break after `minutes` of reviewing without one (Settings; 0 = never). The time carries over between pages."""
+    """Suggest a break after `minutes` of reviewing without one (Settings; 0 = never). The time carries over between pages.
+
+    Only one reminder is open at a time: the time starts again once it is closed, in every tab.
+    """
     if minutes <= 0:
         return
+    shown: ui.dialog | None = None
 
-    def check() -> None:
-        if not ui.context.client.has_socket_connection:
+    async def check() -> None:
+        nonlocal minutes, shown
+        if minutes <= 0 or not ui.context.client.has_socket_connection:
             return
         u, now = app.storage.user, time.time()
-        if now - u.get("viewing_last", 0) > BREAK_GAP_S:
+        if now - u.get("viewing_last", 0) > BREAK_GAP_S or (shown and shown.value):
             u["viewing_since"] = now
         u["viewing_last"] = now
         if now - u.get("viewing_since", now) < minutes * 60:
             return
+        # Another tab may have changed the setting or turned reminders off since this page was opened.
+        minutes = next((int(s["value"] or 0) for s in await api.get("/settings") if s["key"] == "break_minutes"), 0)
+        if minutes <= 0 or now - u.get("viewing_since", now) < minutes * 60:
+            return
         u["viewing_since"] = now
-        with page_dialog() as dlg, ui.card().classes("w-[460px]"):
-            ui.label("Time for a break?").classes("text-xl font-bold")
-            ui.label(f"You've been working on this for about {minutes} minutes. This material is hard to look at, and a few minutes away "
-                     "from it helps. Your work is saved.").classes("text-sm")
-            with ui.row().classes("w-full justify-end"):
-                ui.button("Keep going", on_click=dlg.close).props("flat no-caps")
-                ui.button("Take a break", on_click=lambda: ui.navigate.to("/")).props("no-caps").classes("rb-primary")
-        dlg.open()
+        shown = _break_dialog(minutes)
 
-    check()
-    ui.timer(30, check)
+    ui.timer(BREAK_CHECK_S, check)
+
+
+def _break_dialog(minutes: int) -> ui.dialog:
+    async def silence() -> None:
+        """Turn reminders off if the box is ticked, however the reminder was closed."""
+        if quiet.value:
+            await api.put("/settings/break_minutes", {"value": 0})
+            ui.notify("Break reminders are off. You can turn them on again in Settings.")
+
+    async def leave() -> None:
+        await silence()
+        ui.navigate.to("/")
+
+    with page_dialog() as dlg, ui.card().classes("w-[460px]"):
+        ui.label("Time for a break?").classes("text-xl font-bold")
+        ui.label(f"You've been working on this for about {minutes} minutes. This material is hard to look at, and a few minutes away "
+                 "from it helps. Your work is saved.").classes("text-sm")
+        quiet = ui.checkbox("Don't remind me again")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Keep going", on_click=dlg.close).props("flat no-caps")
+            ui.button("Take a break", on_click=leave).props("no-caps").classes("rb-primary")
+    dlg.on_value_change(lambda e: None if e.value else silence())
+    dlg.open()
+    return dlg

@@ -336,3 +336,54 @@ async def test_review_after_transform_reads_the_new_text(user: User) -> None:
     await user.open(f"/review/session/{r['session_id']}?vias={r['vias'][0]}")
     await user.should_see("TEXT FROM", retries=20)
     await user.should_see(r["vias"][0], retries=20)
+
+
+async def test_break_reminder_opens_once_and_can_be_turned_off(user: User, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from frontend.workspace import shell
+
+    clock = [1_800_000_000.0]
+
+    def fast() -> float:
+        clock[0] += 20  # every check is 20 seconds later, so a minute passes every few checks
+        return clock[0]
+
+    def reminders() -> list:
+        return [d for d in user.client.layout.descendants() if isinstance(d, ui.dialog) and d.value
+                and any(getattr(e, "text", "") == "Time for a break?" for e in d.descendants())]
+
+    monkeypatch.setattr(shell, "time", SimpleNamespace(time=fast))
+    monkeypatch.setattr(shell, "BREAK_CHECK_S", 0.05)
+    async with httpx.AsyncClient() as c:
+        before = next(s for s in (await c.get(f"{API}/settings")).json() if s["key"] == "break_minutes")
+        g = (await c.post(f"{API}/guides", json={"workflow": "device", "case_id": 1, "step": "add"})).json()
+        try:
+            await c.put(f"{API}/settings/break_minutes", json={"value": 1})
+            await user.open(f"/guide/{g['id']}")
+            await user.should_see("Time for a break?", retries=30)
+            await asyncio.sleep(2)  # many more minutes pass
+            assert len(reminders()) == 1
+            user.find("Keep going").click()
+            await asyncio.sleep(0.02)
+            await user.should_see("Time for a break?", retries=30)  # comes back after the next stretch
+            await asyncio.sleep(1)
+            assert len(reminders()) == 1
+            reminders()[0].close()  # as with Esc, or a click beside it
+            await asyncio.sleep(1)
+            assert len(reminders()) == 1
+            box = [e for e in reminders()[0].descendants() if isinstance(e, ui.checkbox)][0]
+            assert box.text == "Don't remind me again"
+            box.set_value(True)
+            reminders()[0].close()
+            await user.should_see("Break reminders are off", retries=20)
+            await asyncio.sleep(2)
+            assert not reminders()
+            saved = next(s for s in (await c.get(f"{API}/settings")).json() if s["key"] == "break_minutes")
+            assert saved["value"] == 0
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+            if before["is_default"]:
+                await c.delete(f"{API}/settings/break_minutes")
+            else:
+                await c.put(f"{API}/settings/break_minutes", json={"value": before["value"]})
