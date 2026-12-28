@@ -216,7 +216,7 @@ class CasePicker:
 
     async def get(self) -> tuple[int, str] | None:
         """(case id, your name), or None after saying what's missing."""
-        mode, label = self.mode.value, self.wf.case_label[0].lower() + self.wf.case_label[1:]
+        mode, label = self.mode.value, self.wf.case_label.replace("Case", "case")
         if mode == "old":
             if self.old is None or not self.old.value:
                 ui.notify("Choose a case", type="warning")

@@ -45,22 +45,22 @@ KNOWN = Step(
 
 WORKFLOWS: dict[str, Workflow] = {w.key: w for w in [
     Workflow(
-        "tip", "I have a CyberTip", "Triage a CyberTip",
-        "An online platform reported suspected child sexual abuse material, and NCMEC sent the report to your agency.",
-        "mark_email_unread", "CyberTip or report number", "Everything you do is saved under this number.",
-        "A summary of the tip to use in a search warrant application",
+        "tip", "I received a CyberTip from NCMEC", "Review a CyberTip from NCMEC",
+        "An online platform reported suspected child sexual abuse material to NCMEC, and NCMEC sent the report to your agency.",
+        "mark_email_unread", "CyberTip report number", "It's on the report from NCMEC. Your work is saved under this number.",
+        "A summary of the CyberTip you received, to use in a search warrant application",
         [
-            Step("add", "Start the case and add the files", "Choose the folder that holds the files that came with the report.",
+            Step("add", "Start the case and add the files", "Choose the folder that holds the files you received from NCMEC with the CyberTip.",
                  ADD_WHY, ("evidence",), ("DET-1", "DET-2")),
             Step("authorize", "Confirm that you may view the files",
                  "Tick the box, then click Next. The later steps stay locked until you do.",
-                 "Some files in a tip need a warrant before anyone opens them, for example when the platform didn't open them itself. If you're not sure, ask a prosecutor.",
+                 "Some files in a CyberTip need a warrant before anyone opens them, for example when the platform that reported them to NCMEC didn't open them itself. If you're not sure, ask a prosecutor.",
                  ("authorize",), ("DET-11",)),
             KNOWN,
             Step("review", "Review and categorize the rest", "Look at each picture and video once and choose a category. Copies of the same picture are grouped.",
                  "Your categories become the counts in the summary.", ("review",), ("DET-5", "DET-6", "DET-7", "DET-9"), (NO_STILLS,)),
-            Step("result", "Create the tip summary", "Get a summary of how many files there are, how many match known material, and how you categorized the rest.",
-                 "You can copy from it when you write a search warrant application.", ("report",), ("DET-12",)),
+            Step("result", "Create a summary of the CyberTip", "Get a summary of how many files you received, how many match known material, and how you categorized the rest.",
+                 "You can copy from it when you write a search warrant application. It's for your agency: RescueBox doesn't send anything to NCMEC.", ("report",), ("DET-12",)),
         ]),
     Workflow(
         "device", "I have a seized computer, phone, or drive", "Review a seized device",
@@ -85,8 +85,8 @@ WORKFLOWS: dict[str, Workflow] = {w.key: w for w in [
         ], {"signs": ["age", "images", "secrecy", "meet"], "visual_only": True}),
     Workflow(
         "reported", "I know which files to look for", "Find the reported files on the seized devices",
-        "A CyberTip or a peer-to-peer download named specific files, and you have the suspect's devices.",
-        "find_in_page", "Case number", "Open the case if the tip or download is already in RescueBox. Otherwise start one.",
+        "A CyberTip you received from NCMEC, or a peer-to-peer download, named specific files, and you have the suspect's devices.",
+        "find_in_page", "Case number", "Open the case if the CyberTip or download is already in RescueBox. Otherwise start one.",
         "A report on which reported files were on which device, and where",
         [
             Step("add", "Open the case and add the devices", "Add each seized device: a folder, a drive, or a phone extraction.", ADD_WHY, ("evidence",), ("DET-1", "DET-2")),

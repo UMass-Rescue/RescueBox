@@ -15,7 +15,7 @@ from rb.workspace.exporters import EXPORTERS, Exporter, _case_of, _stamp
 from rb.workspace.guided_tools import MATCH
 
 TITLES = {
-    "tip": "CyberTip summary",
+    "tip": "Summary of a CyberTip received from NCMEC",
     "device": "Report on the seized devices",
     "reported": "Where the reported files were found",
     "victim": "Referral package: files and findings",
