@@ -15,6 +15,7 @@ import smoketest
 from rb.lib.safe_match import SafeMatchClient
 from safe_match_intermediary.app import create_app
 from safe_match_intermediary.config import Settings
+from safe_match_intermediary.unlock import send
 
 CREDENTIALS = os.getenv("RESCUEBOX_SAFE_MATCH_CREDENTIALS", "")
 
@@ -25,6 +26,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_a_paraphrase_finds_its_original(tmp_path: Path) -> None:
-    settings = Settings("live", "127.0.0.1", 8090, tmp_path, Path(CREDENTIALS))
+    settings = Settings("live", "127.0.0.1", 8090, tmp_path)
     with TestClient(create_app(settings), base_url="http://127.0.0.1") as client:
+        send(client, tmp_path, smoketest.readable(CREDENTIALS))
         smoketest.check(SafeMatchClient(http=client), timeout=600)

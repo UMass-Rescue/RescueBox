@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -15,10 +16,12 @@ from rb.lib.safe_match import (
     SafeMatchClient,
     status_warning,
 )
-from safe_match_intermediary.app import create_app
+from safe_match_intermediary.app import TOKEN_FILE, TOKEN_HEADER, create_app
 from safe_match_intermediary.config import Settings
 from safe_match_intermediary.stub import FakeApi
+from safe_match_intermediary.unlock import send
 
+Unlock = Callable[[httpx.Client], None]
 SECRET = "sentinel-value-never-echoed"
 UPLOAD = {
     "sha256": "a" * 64,
@@ -98,21 +101,106 @@ def test_invalid_unicode_is_refused(stub_settings: Settings, field: str) -> None
     )
 
 
-def test_without_credentials_requests_are_refused(tmp_path: Path) -> None:
-    settings = Settings("live", "127.0.0.1", 8090, tmp_path, tmp_path / "absent.json")
-    with serve(settings) as client:
-        status = client.get("/v1/status").json()
-        upload = client.post("/v1/upload", json=UPLOAD)
+def test_uploads_wait_until_unlocked(live_settings: Settings, unlock: Unlock) -> None:
+    api = FakeApi()
+    with serve(live_settings, httpx.MockTransport(api)) as client:
+        assert client.post("/v1/upload", json=UPLOAD).status_code == 202
         query = client.post("/v1/query", json={"essay": PARAPHRASE})
-    assert (status["configured"], status["remote"]) == (False, "credentials_missing")
-    assert (upload.status_code, upload.json()["error"]["code"]) == (
-        503,
-        "not_configured",
-    )
-    assert query.status_code == 503
+        status = client.get("/v1/status").json()
+        assert (query.status_code, query.json()["error"]["code"]) == (503, "locked")
+        assert (status["remote"], status["outbox"]["pending"]) == ("locked", 1)
+        assert not api.essays
+        unlock(client)
+        wait_until(lambda: client.get("/v1/status").json()["outbox"]["pending"] == 0)
+        assert UPLOAD["sha256"] in api.essays
 
 
-def test_query_responses_carry_only_known_fields(live_settings: Settings) -> None:
+def test_a_restart_locks_again_and_keeps_the_queue(
+    live_settings: Settings, unlock: Unlock
+) -> None:
+    down = httpx.MockTransport(lambda request: httpx.Response(503))
+    with serve(live_settings, down) as client:
+        unlock(client)
+        client.post("/v1/upload", json=UPLOAD)
+    with serve(live_settings, down) as client:
+        status = client.get("/v1/status").json()
+    assert (status["remote"], status["outbox"]["pending"]) == ("locked", 1)
+
+
+def test_credentials_are_never_written(
+    live_settings: Settings, credentials: dict, tmp_path: Path, unlock: Unlock
+) -> None:
+    with serve(live_settings, httpx.MockTransport(FakeApi())) as client:
+        unlock(client)
+        client.post("/v1/upload", json=UPLOAD)
+        files = [path for path in tmp_path.rglob("*") if path.is_file()]
+        stored = b"".join(path.read_bytes() for path in files)
+    assert {"outbox.db", TOKEN_FILE} <= {path.name for path in files}
+    for field in ("client_id", "client_secret"):
+        assert credentials[field].encode() not in stored
+
+
+def test_unlocking_needs_this_runs_token(
+    live_settings: Settings, credentials: dict, tmp_path: Path
+) -> None:
+    with serve(live_settings):
+        old = (tmp_path / TOKEN_FILE).read_text()
+    with serve(live_settings) as client:
+        if os.name == "posix":
+            assert (tmp_path / TOKEN_FILE).stat().st_mode & 0o777 == 0o600
+        for headers in ({}, {TOKEN_HEADER: ""}, {TOKEN_HEADER: old}):
+            response = client.post("/v1/unlock", json=credentials, headers=headers)
+            assert response.status_code == 403
+        assert client.get("/v1/status").json()["remote"] == "locked"
+
+
+def test_invalid_credentials_leave_it_locked(
+    live_settings: Settings, credentials: dict, tmp_path: Path
+) -> None:
+    changed = {**credentials, "api_url": f"http://{SECRET}"}
+    with serve(live_settings) as client:
+        headers = {TOKEN_HEADER: (tmp_path / TOKEN_FILE).read_text()}
+        response = client.post("/v1/unlock", json=changed, headers=headers)
+        assert client.get("/v1/status").json()["remote"] == "locked"
+    assert response.json()["error"]["code"] == "invalid_credentials"
+    assert SECRET not in response.text
+
+
+def test_new_credentials_replace_the_old(
+    live_settings: Settings, credentials: dict, tmp_path: Path
+) -> None:
+    api = FakeApi()
+
+    def only_new(request: httpx.Request) -> httpx.Response:
+        if (
+            request.url.host != "new.test.example"
+            and request.url.path != "/oauth2/token"
+        ):
+            return httpx.Response(401)
+        return api(request)
+
+    def state() -> str:
+        return client.get("/v1/status").json()["remote"]
+
+    with serve(live_settings, httpx.MockTransport(only_new)) as client:
+        send(client, tmp_path, credentials)
+        wait_until(lambda: state() == "unauthorized")
+        client.post("/v1/upload", json=UPLOAD)
+        send(client, tmp_path, {**credentials, "api_url": "https://new.test.example"})
+        wait_until(lambda: UPLOAD["sha256"] in api.essays)
+        assert state() == "ok"
+
+
+def test_stub_mode_takes_no_credentials(
+    stub_settings: Settings, credentials: dict
+) -> None:
+    with serve(stub_settings) as client:
+        assert client.post("/v1/unlock", json=credentials).status_code == 409
+
+
+def test_query_responses_carry_only_known_fields(
+    live_settings: Settings, unlock: Unlock
+) -> None:
     api = FakeApi()
     api.upload(UPLOAD)
 
@@ -123,6 +211,7 @@ def test_query_responses_carry_only_known_fields(live_settings: Settings) -> Non
         return httpx.Response(200, json=payload)
 
     with serve(live_settings, on_query(leaky)) as client:
+        unlock(client)
         response = client.post("/v1/query", json={"essay": PARAPHRASE})
     assert response.json()["matches"][0]["sha256"] == UPLOAD["sha256"]
     assert SECRET not in response.text
@@ -143,10 +232,16 @@ def test_query_responses_carry_only_known_fields(live_settings: Settings) -> Non
     ],
 )
 def test_remote_errors_map_to_local_errors(
-    live_settings: Settings, remote: int, body: dict, status: int, code: str
+    live_settings: Settings,
+    unlock: Unlock,
+    remote: int,
+    body: dict,
+    status: int,
+    code: str,
 ) -> None:
     reply = on_query(lambda request: httpx.Response(remote, json=body))
     with serve(live_settings, reply) as client:
+        unlock(client)
         response = client.post("/v1/query", json={"essay": PARAPHRASE})
         state = client.get("/v1/status").json()["remote"]
     assert (response.status_code, response.json()["error"]["code"]) == (status, code)
@@ -154,7 +249,10 @@ def test_remote_errors_map_to_local_errors(
 
 
 def test_sensitive_values_never_reach_the_logs(
-    live_settings: Settings, credentials: dict, caplog: pytest.LogCaptureFixture
+    live_settings: Settings,
+    credentials: dict,
+    unlock: Unlock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     def broken(request: httpx.Request) -> httpx.Response:
         raise RuntimeError(json.loads(request.content)["essay"])
@@ -162,6 +260,7 @@ def test_sensitive_values_never_reach_the_logs(
     caplog.set_level(logging.DEBUG)
     secret_upload = {**UPLOAD, "investigator_email": f"{SECRET}@example.org"}
     with serve(live_settings, on_query(broken)) as client:
+        unlock(client)
         assert client.post(
             "/v1/upload", json={**secret_upload, "essay": SECRET}
         ).is_success
@@ -194,14 +293,13 @@ def test_sdk_round_trip_in_stub_mode(stub_settings: Settings) -> None:
 
 
 def test_sdk_warnings_match_the_server_states(
-    stub_settings: Settings, tmp_path: Path
+    stub_settings: Settings, live_settings: Settings
 ) -> None:
     with serve(stub_settings) as client:
         assert status_warning(SafeMatchClient(http=client).status()) == STUB
-    missing = Settings("live", "127.0.0.1", 8090, tmp_path, tmp_path / "absent.json")
-    with serve(missing) as client:
+    with serve(live_settings) as client:
         status = SafeMatchClient(http=client).status()
-    assert status_warning(status) == WARNINGS["credentials_missing"]
+    assert status_warning(status) == WARNINGS["locked"]
     assert status_warning(
         SafeMatchClient("http://127.0.0.1:9", timeout=2).status()
     ) == (NOT_RUNNING)

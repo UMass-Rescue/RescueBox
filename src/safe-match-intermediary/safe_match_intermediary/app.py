@@ -3,9 +3,12 @@
 import asyncio
 import json
 import logging
+import os
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from pathlib import Path
+from typing import TypeVar
 
 import httpx
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -13,7 +16,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
-from .config import Credentials, CredentialsError, Settings, load_credentials
+from .config import Credentials, CredentialsError, Settings, parse_credentials
 from .outbox import Outbox, Worker
 from .remote import Remote, RemoteError
 from .schemas import InvalidRequest, validate_query, validate_upload
@@ -22,6 +25,8 @@ from .stub import STUB_CREDENTIALS, FakeApi
 logger = logging.getLogger(__name__)
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 MAX_BODY_BYTES = 64 * 1024
+TOKEN_FILE = "unlock-token"
+TOKEN_HEADER = "X-Unlock-Token"
 REMOTE_ERRORS = {
     "unauthorized": (
         "remote_unauthorized",
@@ -31,6 +36,7 @@ REMOTE_ERRORS = {
     "unavailable": ("remote_unavailable", "UMass Safe Matching is unavailable; retry."),
 }
 router = APIRouter()
+T = TypeVar("T")
 
 
 class ApiError(Exception):
@@ -49,13 +55,36 @@ class ApiError(Exception):
         self.fields, self.request_id = fields or [], request_id
 
 
-@dataclass
 class Services:
-    settings: Settings
-    outbox: Outbox
-    remote: Remote | None
-    worker: Worker | None
-    problem: str | None
+    """The queue, and the connection to UMass once an administrator unlocks it."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        outbox: Outbox,
+        http: httpx.AsyncClient,
+        unlock_token: str | None,
+    ):
+        self.settings, self.outbox, self.http = settings, outbox, http
+        self.unlock_token = unlock_token
+        self.remote: Remote | None = None
+        self.worker: Worker | None = None
+        self.tasks: list[asyncio.Task] = []
+        self.lock = asyncio.Lock()
+
+    async def connect(self, credentials: Credentials) -> None:
+        """Start delivering with these credentials, in place of any earlier ones."""
+        async with self.lock:
+            await self.disconnect()
+            self.remote = Remote(credentials, self.http)
+            self.worker = Worker(self.outbox, self.remote)
+            jobs = [self.worker.run(), self.remote.watch()]
+            self.tasks = [asyncio.create_task(job) for job in jobs]
+
+    async def disconnect(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
 def create_app(
@@ -79,42 +108,42 @@ def create_app(
 async def _running(
     settings: Settings, transport: httpx.AsyncBaseTransport | None
 ) -> AsyncIterator[Services]:
-    credentials, problem = _credentials(settings)
-    if settings.mode == "stub":
+    stub = settings.mode == "stub"
+    if stub:
         transport = transport or httpx.MockTransport(FakeApi())
     timeout = httpx.Timeout(30, connect=5)
     async with httpx.AsyncClient(transport=transport, timeout=timeout) as http:
-        stub = settings.mode == "stub"
         outbox = Outbox(None if stub else settings.data_dir / "outbox.db")
-        remote = Remote(credentials, http) if credentials else None
-        worker = Worker(outbox, remote) if remote else None
-        jobs = [worker.run(), remote.watch()] if worker and remote else []
-        tasks = [asyncio.create_task(job) for job in jobs]
+        token = None if stub else _new_token(settings.data_dir / TOKEN_FILE)
+        services = Services(settings, outbox, http, token)
+        if stub:
+            await services.connect(STUB_CREDENTIALS)
+        else:
+            logger.warning("locked until an administrator enters the credentials")
         try:
-            yield Services(settings, outbox, remote, worker, problem)
+            yield services
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await services.disconnect()
             outbox.close()
 
 
-def _credentials(settings: Settings) -> tuple[Credentials | None, str | None]:
-    if settings.mode == "stub":
-        return STUB_CREDENTIALS, None
-    try:
-        return load_credentials(settings.credentials_path), None
-    except CredentialsError as error:
-        logger.warning("credentials_%s %s", error.reason, error)
-        return None, f"credentials_{error.reason}"
+def _new_token(path: Path) -> str:
+    """A token for this run, in a new file that only this user can read."""
+    token = secrets.token_urlsafe(32)
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(token)
+    return token
 
 
 @router.post("/v1/upload", status_code=202)
 async def upload(request: Request) -> dict:
-    services = _configured(request)
+    services: Services = request.app.state.services
     item = await read_json(request, validate_upload)
     services.outbox.put(item)
-    services.worker.wake.set()
+    if services.worker:
+        services.worker.wake.set()
     return {
         "sha256": item["sha256"],
         "essay_version": item["essay_version"],
@@ -124,10 +153,13 @@ async def upload(request: Request) -> dict:
 
 @router.post("/v1/query")
 async def query(request: Request) -> dict:
-    services = _configured(request)
+    remote = request.app.state.services.remote
+    if remote is None:
+        message = "Safe Match is locked; ask your administrator to unlock it."
+        raise ApiError(503, "locked", message)
     item = await read_json(request, validate_query)
     try:
-        return await services.remote.query(item)
+        return await remote.query(item)
     except RemoteError as error:
         raise _from_remote(error) from None
 
@@ -135,18 +167,38 @@ async def query(request: Request) -> dict:
 @router.get("/v1/status")
 async def status(request: Request) -> dict:
     services: Services = request.app.state.services
-    remote = services.problem or services.remote.state
     return {
         "service": "safe-match-intermediary",
         "version": __version__,
         "mode": services.settings.mode,
-        "configured": services.remote is not None,
-        "remote": remote,
+        "remote": services.remote.state if services.remote else "locked",
         "outbox": services.outbox.counts(),
     }
 
 
-async def read_json(request: Request, validate: Callable[[object], dict]) -> dict:
+@router.post("/v1/unlock")
+async def unlock(request: Request) -> dict:
+    """Take the UMass credentials into memory; they are never written anywhere.
+
+    The token shows that the caller can read the data directory. Without it, any
+    local user could point the queued essays at a server of their own.
+    """
+    services: Services = request.app.state.services
+    if services.unlock_token is None:
+        raise ApiError(409, "stub_mode", "Stub mode uses no credentials.")
+    given = request.headers.get(TOKEN_HEADER, "")
+    if not secrets.compare_digest(given.encode(), services.unlock_token.encode()):
+        raise ApiError(403, "wrong_unlock_token", "The unlock token is wrong.")
+    try:
+        credentials = await read_json(request, parse_credentials)
+    except CredentialsError as error:
+        raise ApiError(400, "invalid_credentials", str(error)) from None
+    await services.connect(credentials)
+    logger.info("unlocked")
+    return await status(request)
+
+
+async def read_json(request: Request, validate: Callable[[object], T]) -> T:
     """Parse a JSON body; other media types could be sent cross-site without CORS."""
     media_type = request.headers.get("content-type", "").split(";")[0].strip()
     if media_type.lower() != "application/json":
@@ -172,14 +224,6 @@ async def _body(request: Request) -> bytes:
         if len(body) > MAX_BODY_BYTES:
             raise ApiError(413, "payload_too_large", "The request body is too large.")
     return body
-
-
-def _configured(request: Request) -> Services:
-    services: Services = request.app.state.services
-    if services.remote is None:
-        message = "Safe Match has no valid UMass credentials; ask your administrator."
-        raise ApiError(503, "not_configured", message)
-    return services
 
 
 def _from_remote(error: RemoteError) -> ApiError:

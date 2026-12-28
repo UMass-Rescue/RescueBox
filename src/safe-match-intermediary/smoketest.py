@@ -2,7 +2,7 @@
 """Smoke-test the Safe Match intermediary: start one, upload and query, then stop it.
 
 Runs the intermediary natively or in Docker, in stub mode (a simulated UMass, so
-nothing leaves this machine) or live mode (the UMass API, through a credentials file).
+nothing leaves this machine) or live mode (the UMass API, with pasted credentials).
 Uploads two synthetic essays, waits for their delivery, and checks that a paraphrase
 finds its original ahead of the unrelated essay. Also checks that query responses and
 the intermediary's log hold no essays, emails, hashes, file names or secrets. Live
@@ -31,15 +31,13 @@ from urllib.parse import urlsplit
 
 from rb.lib.safe_match import SafeMatchClient, SafeMatchError
 from safe_match_intermediary.config import (
-    Credentials,
     CredentialsError,
-    Settings,
-    load_credentials,
+    parse_credentials,
 )
+from safe_match_intermediary.unlock import UnlockError, read_credentials, send
 
 HERE = Path(__file__).resolve().parent
 IMAGE = "rescuebox-safe-match-smoketest"
-SECRET = "/run/secrets/safe-match-credentials.json"
 ESSAYS = {
     "original": "A red bicycle leans against a brick wall beside a wooden door.",
     "unrelated": "A bowl of oranges sits on a kitchen table under a window.",
@@ -49,8 +47,7 @@ INVESTIGATOR = "smoketest@example.org"
 MODE = "Mode (stub: simulated UMass, nothing leaves this machine; live: the UMass API)"
 RUNTIME = "Runtime (native: a Python process; docker: a container from the Dockerfile)"
 HINTS = {
-    "credentials_missing": "the intermediary found no credentials file",
-    "credentials_invalid": "the intermediary could not use the credentials file",
+    "locked": "the intermediary was not given the credentials",
     "unauthorized": "UMass rejected the credentials (new ones work after it redeploys)",
     "forbidden": "the credentials lack the upload or query permission",
     "unavailable": "UMass could not be reached; check the network and HTTPS_PROXY",
@@ -66,8 +63,7 @@ class SmokeError(Exception):
 class Inputs:
     mode: str
     runtime: str
-    credentials_file: Path | None
-    credentials: Credentials | None
+    credentials: dict | None
     timeout: int
 
 
@@ -86,8 +82,8 @@ def synthetic_sha256(label: str) -> str:
     return hashlib.sha256(f"semantic-match-smoketest/{label}".encode()).hexdigest()
 
 
-def api_host(credentials: Credentials) -> str:
-    return urlsplit(credentials.api_url).hostname or ""
+def api_host(credentials: dict) -> str:
+    return urlsplit(credentials["api_url"]).hostname or ""
 
 
 def parser() -> argparse.ArgumentParser:
@@ -98,8 +94,8 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--runtime", choices=["native", "docker"], help="default: native")
     root.add_argument(
         "--credentials",
-        help="the UMass credentials file for live mode "
-        f"(default: {Settings.from_env().credentials_path})",
+        help="for live mode, a file with staging credentials "
+        "(default: ask for them without showing them)",
     )
     root.add_argument(
         "-y",
@@ -121,16 +117,14 @@ def choose(args: argparse.Namespace, ask: Ask | None) -> Inputs:
     mode = resolve(args.mode, "--mode", MODE, "stub", one_of("stub", "live"), ask)
     runtime = resolve(args.runtime, "--runtime", RUNTIME, "native", usable, ask)
     if mode == "stub":
-        return Inputs(mode, runtime, None, None, args.timeout)
-    default = str(Settings.from_env().credentials_path)
-    path, credentials = resolve(
-        args.credentials, "--credentials", "Credentials file", default, readable, ask
-    )
+        return Inputs(mode, runtime, None, args.timeout)
+    # Never asked with ask, which would show a pasted secret
+    credentials = resolve(args.credentials, "--credentials", "", "", readable, None)
     host = api_host(credentials)
     question = f"Send two synthetic essays to the UMass API at {host}? (yes/no)"
     if not resolve(None, "--yes", question, "yes", yes_or_no, ask):
         raise SystemExit("Stopped; nothing was sent.")
-    return Inputs(mode, runtime, path, credentials, args.timeout)
+    return Inputs(mode, runtime, credentials, args.timeout)
 
 
 def resolve(
@@ -181,13 +175,18 @@ def docker_running() -> bool:
     return info.returncode == 0
 
 
-def readable(answer: str) -> tuple[Path, Credentials]:
-    """A credentials file that the intermediary will accept."""
-    path = Path(answer).expanduser().resolve()
+def readable(answer: str) -> dict:
+    """Usable credentials, from the named file or else pasted without echo."""
     try:
-        return path, load_credentials(path)
+        if not answer:
+            return read_credentials()
+        data = json.loads(Path(answer).expanduser().read_text(encoding="utf-8"))
+        parse_credentials(data)
+        return data
     except CredentialsError as error:
         raise ValueError(str(error)) from None
+    except (OSError, ValueError):
+        raise ValueError(f"Cannot read credentials from {answer}.") from None
 
 
 def yes_or_no(answer: str) -> bool:
@@ -220,15 +219,12 @@ def native(inputs: Inputs, data: Path, logs: Path) -> Iterator[Server]:
 
 
 def server_env(inputs: Inputs, port: int, data: Path) -> dict[str, str]:
-    env = {
+    return {
         "RESCUEBOX_SAFE_MATCH_MODE": inputs.mode,
         "RESCUEBOX_SAFE_MATCH_HOST": "127.0.0.1",
         "RESCUEBOX_SAFE_MATCH_PORT": str(port),
         "RESCUEBOX_SAFE_MATCH_DATA_DIR": str(data),
     }
-    if inputs.credentials_file:
-        env["RESCUEBOX_SAFE_MATCH_CREDENTIALS"] = str(inputs.credentials_file)
-    return env
 
 
 def python_path() -> str:
@@ -260,9 +256,6 @@ def container_options(inputs: Inputs, port: int, data: Path) -> list[str]:
     options += ["--env", f"RESCUEBOX_SAFE_MATCH_MODE={inputs.mode}"]
     if hasattr(os, "getuid"):
         options += ["--user", f"{os.getuid()}:{os.getgid()}"]
-    if inputs.credentials_file:
-        options += ["--volume", f"{inputs.credentials_file}:{SECRET}:ro"]
-        options += ["--env", f"RESCUEBOX_SAFE_MATCH_CREDENTIALS={SECRET}"]
     return options
 
 
@@ -384,7 +377,7 @@ def waiting(seconds: float, what: str, interval: float) -> Iterator[None]:
     raise SmokeError(f"Gave up waiting for {what} after {seconds:.0f} s.")
 
 
-def check_log(log: Path, credentials: Credentials | None) -> None:
+def check_log(log: Path, credentials: dict | None) -> None:
     """The log must hold no essays, emails, hashes, file names or secrets."""
     text = log.read_text(errors="replace")
     private = {
@@ -392,7 +385,7 @@ def check_log(log: Path, credentials: Credentials | None) -> None:
         "an email address": [INVESTIGATOR],
         "a file hash": [synthetic_sha256(label) for label in ESSAYS],
         "a file name": [f"smoketest-{label}.txt" for label in ESSAYS],
-        "the client secret": [credentials.client_secret] if credentials else [],
+        "the client secret": [credentials["client_secret"]] if credentials else [],
     }
     for kind, values in private.items():
         if any(value in text for value in values):
@@ -409,6 +402,8 @@ def smoke(inputs: Inputs, logs: Path) -> str:
         closing(SafeMatchClient(server.url)) as sdk,
     ):
         wait_for_start(sdk, server)
+        if inputs.credentials:
+            send(sdk.http, Path(data), inputs.credentials)
         summary = check(sdk, inputs.timeout)
     say("[5/5] Check the intermediary's log")
     check_log(logs / "intermediary.log", inputs.credentials)
@@ -418,7 +413,7 @@ def smoke(inputs: Inputs, logs: Path) -> str:
 def report(inputs: Inputs, logs: Path) -> int:
     try:
         summary = smoke(inputs, logs)
-    except (SmokeError, SafeMatchError) as error:
+    except (SmokeError, SafeMatchError, UnlockError) as error:
         say(f"FAIL: {error} (logs: {logs})")
         return 1
     say(f"PASS: {summary} (logs: {logs})")

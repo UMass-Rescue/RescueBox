@@ -29,10 +29,8 @@ NOT_RUNNING = (
 )
 STUB = "Safe Match is in stub mode: nothing is sent to UMass and matches are simulated."
 WARNINGS = {
-    "credentials_missing": "Safe Match has no UMass credentials. "
-    "Ask your administrator to configure access.",
-    "credentials_invalid": "Safe Match's UMass credentials are invalid. "
-    "Ask your administrator to replace them.",
+    "locked": "Safe Match is locked until your administrator enters its UMass "
+    "credentials; essays are queued and will be sent later.",
     "unauthorized": "UMass rejected this server's Safe Match credentials. "
     "Ask your administrator.",
     "forbidden": "This server's Safe Match credentials lack a needed permission. "

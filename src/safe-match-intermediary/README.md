@@ -10,7 +10,7 @@ similarity queries. RescueBox code calls it on `127.0.0.1` through the Safe Matc
 
 ## What leaves this machine
 
-Nothing is sent until an administrator enables the service with UMass credentials.
+Nothing is sent until an administrator unlocks the service with UMass credentials.
 After that:
 
 - **Each upload sends:** an essay (already redacted by RescueBox), the file's SHA-256
@@ -26,15 +26,29 @@ Evidence files and images never leave, and UMass never returns essays.
    server. They run `tools/clients.py create "<agency, contact>"` in semantic-match-api
    and give you a JSON file through a secret store. New credentials work only after UMass
    redeploys its service; until then the status shows `unauthorized`.
-2. **Install the file.** Save it as `~/.rescuebox/safe-match/credentials.json`, then run
-   `chmod 600` on the file and `chmod 700` on the directory.
-3. **Start the service** from the repository root with `bash startup/safe_match_start.sh`.
-   It builds and starts the `rb-safe-match` container, which Docker restarts after
-   reboots. Run it again after upgrading RescueBox, or after replacing the credentials.
-4. **Check it:** `curl http://127.0.0.1:8090/v1/status` should report `"remote": "ok"`.
+2. **Start the service** from the repository root with `bash startup/safe_match_start.sh`.
+   It builds and starts the `rb-safe-match` container, then asks for the credentials.
+   Paste the JSON and press Enter; nothing you paste is shown.
+3. **Check it:** `curl http://127.0.0.1:8090/v1/status` should report `"remote": "ok"`.
+
+**The credentials are never saved.** The service keeps them only in memory, so each start
+leaves it **locked** until an administrator enters them again. Docker restarts the
+container after reboots, and running the start script again also restarts it. To unlock
+a running service, or to replace its credentials:
+
+```sh
+docker exec -it rb-safe-match python -m safe_match_intermediary.unlock
+```
+
+While it is locked, uploads are queued on this machine and nothing is sent to UMass;
+queries fail with `locked`. Keep the credentials in a secret store or password manager,
+not in a file on this server. The command also reads them from a pipe (use `-i` in
+place of `-it`), so a secret store's own command can supply them.
 
 Without Docker, run it in the RescueBox environment instead:
 `poetry install --with safe-match`, then `poetry run python -m safe_match_intermediary`.
+Unlock it from a second terminal, as the same user, with
+`poetry run python -m safe_match_intermediary.unlock`.
 The Windows installer does not include the service yet, so RescueBox there reports that
 Safe Match is not enabled.
 
@@ -45,8 +59,7 @@ Environment variables, all optional:
 | Variable | Default | Purpose |
 |---|---|---|
 | `RESCUEBOX_SAFE_MATCH_MODE` | `live` | `stub` serves simulated matches and sends nothing (see below). |
-| `RESCUEBOX_SAFE_MATCH_DATA_DIR` | `~/.rescuebox/safe-match` (Windows: `%LOCALAPPDATA%\RescueBox\safe-match`) | Holds the upload queue, `outbox.db`. |
-| `RESCUEBOX_SAFE_MATCH_CREDENTIALS` | `<DATA_DIR>/credentials.json` | The UMass credentials file. Read at startup. |
+| `RESCUEBOX_SAFE_MATCH_DATA_DIR` | `~/.rescuebox/safe-match` (Windows: `%LOCALAPPDATA%\RescueBox\safe-match`) | Holds the upload queue, `outbox.db`, and the unlock token. |
 | `RESCUEBOX_SAFE_MATCH_PORT` | `8090` | Port on 127.0.0.1. The SDK reads it too. |
 | `RESCUEBOX_SAFE_MATCH_URL`, `RESCUEBOX_SAFE_MATCH_TIMEOUT` | `http://127.0.0.1:8090`, `60` s | Used by the SDK only. |
 | `HTTPS_PROXY`, `SSL_CERT_FILE` | none | Agency proxy and certificate authority for reaching UMass. |
@@ -57,23 +70,27 @@ the host is not reachable from the container; use an address that is.
 
 `RESCUEBOX_SAFE_MATCH_HOST` exists only so the Docker image can listen inside its
 container. That container's port is published on the host's loopback interface. Never
-expose the service to the network: it has no authentication of its own.
+expose the service to the network: it has no authentication of its own, except that
+unlocking it needs a token. The service writes a new token to `unlock-token` in its data
+directory at each start, readable only by the user that runs it, and the unlock command
+reads it there. Otherwise, any local user could send the queued essays to a server of
+their own.
 
 ## Status and troubleshooting
 
-`GET /v1/status` reports the mode, whether credentials are configured, the state of the
+`GET /v1/status` reports the mode, the state of the
 connection to UMass, and the number of queued (`pending`) and refused (`failed`) uploads.
 
 | `remote` | Meaning | What to do |
 |---|---|---|
-| `ok` | UMass accepted the last call, or the startup check. | Nothing. |
+| `ok` | UMass accepted the last call, or the check after unlocking. | Nothing. |
 | `unchecked` | No call has finished yet. | Check again in a few seconds. |
-| `credentials_missing`, `credentials_invalid` | The credentials file is absent or malformed. | Install the file as above, then restart. |
+| `locked` | No credentials since the last start. Uploads are queued. | Unlock it as above. |
 | `unauthorized` | UMass rejected the credentials. | New credentials need a UMass redeploy; otherwise ask UMass. |
 | `forbidden` | The credentials lack the upload or query permission. | Ask UMass to reissue them. |
 | `unavailable` | UMass could not be reached or failed. | Uploads stay queued and resume on their own; check the proxy settings. |
 
-At startup, and then every minute until a call succeeds, the service checks the
+When unlocked, and then every minute until a call succeeds, the service checks the
 credentials by sending UMass an empty query, which contains no data.
 
 While UMass is unavailable or rejects the credentials, uploads stay queued, and the
@@ -99,6 +116,7 @@ and address `127.0.0.1` or `localhost`, which keeps web pages from using the ser
 | `POST /v1/upload` | `sha256`, `investigator_email`, `essay_version`, `essay`, optional `file_name` | `202 {sha256, essay_version, delivery: "queued"}` once the upload is stored. |
 | `POST /v1/query` | `essay`, optional `top_k` (1–1000, default 10) | `200 {model, matches: [{sha256, distance, essay_version, investigators}]}`, closest first. |
 | `GET /v1/status` | none | See above. |
+| `POST /v1/unlock` | the credentials JSON, with the header `X-Unlock-Token` | The status. Used by the unlock command. |
 
 Fields are validated exactly as UMass validates them.
 
@@ -111,7 +129,8 @@ messages never repeat submitted values:
 | `invalid_request` | 400 | A field is wrong. |
 | `unsupported_media_type` | 415 | The body is not declared as JSON. |
 | `payload_too_large` | 413 | The body is too large. |
-| `not_configured` | 503 | No valid credentials. |
+| `locked` | 503 | A query arrived before the credentials were entered. |
+| `invalid_credentials`, `wrong_unlock_token`, `stub_mode` | 400, 403, 409 | The service refused to unlock. |
 | `remote_unauthorized`, `remote_forbidden`, `remote_unavailable` | 503 | A query reached UMass and failed. |
 
 A query stores nothing. To share a query's essay as well, upload it after querying; the
@@ -140,21 +159,20 @@ RescueBox environment:
 ```sh
 python src/safe-match-intermediary/smoketest.py         # asks for each input
 python src/safe-match-intermediary/smoketest.py --yes   # stub mode, native, no questions
-python src/safe-match-intermediary/smoketest.py --mode live --runtime docker \
-  --credentials ~/.rescuebox/safe-match/credentials.json --yes
+python src/safe-match-intermediary/smoketest.py --mode live --runtime docker
 ```
 
 | Switch | Default | Purpose |
 |---|---|---|
 | `--mode` | `stub` | `stub` simulates UMass, so nothing leaves the machine; `live` uses the UMass API. |
 | `--runtime` | `native` | `native` runs `python -m safe_match_intermediary`; `docker` builds this directory's image and runs a container. |
-| `--credentials` | `<DATA_DIR>/credentials.json` | The credentials file, for live mode. |
+| `--credentials` | asks for them, without showing them | A file to read them from in live mode, for developers with staging credentials. |
 | `--yes` | off | Answer every question with its default, including live mode's confirmation. |
 | `--timeout` | `600` | Seconds to wait for delivery and for UMass to index the essays. |
 
 Every question comes before anything starts, so the run needs no attention once they
 are answered. The script asks for each input not given as a switch (Enter takes the
-default in brackets) and checks each answer straight away: the credentials file must be
+default in brackets) and checks each answer straight away: the credentials must be
 valid, and Docker must be running. In live mode it then names the UMass API it will
 send to and asks for confirmation, which `--yes` gives. With a switch for every input,
 plus `--yes` in live mode, it asks nothing.
@@ -178,6 +196,7 @@ RUN_INTEGRATION=1 RESCUEBOX_SAFE_MATCH_CREDENTIALS=/path/to/staging.json \
 | Module | Role |
 |---|---|
 | `app.py` | HTTP layer |
+| `unlock.py` | The command that enters the credentials |
 | `outbox.py` | Durable queue and delivery worker |
 | `remote.py` | Tokens, calls to UMass, error classes |
 | `schemas.py` | Validation, ported from semantic-match-api `service/match_service/schemas.py`; keep the two in step |

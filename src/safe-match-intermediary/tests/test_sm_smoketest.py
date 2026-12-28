@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 import smoketest
 from rb.lib.safe_match import SafeMatchClient
 from safe_match_intermediary.app import create_app
-from safe_match_intermediary.config import Settings, load_credentials
+from safe_match_intermediary.config import Settings
 from safe_match_intermediary.stub import FakeApi
+
+Unlock = Callable[[httpx.Client], None]
 
 
 def replies(*answers: str) -> tuple[list[str], Callable[[str], str]]:
@@ -45,7 +47,7 @@ def test_switches_leave_only_the_live_confirmation(credentials_file: Path) -> No
     switches = ["--runtime", "native", "--credentials", str(credentials_file)]
     assert choose(["--mode", "stub", *switches], ask).credentials is None
     live = choose(["--mode", "live", *switches], ask)
-    assert live.credentials_file == credentials_file
+    assert live.credentials["client_id"] == "test-client"
     assert len(asked) == 1 and "api.test.example" in asked[0]
 
 
@@ -53,18 +55,30 @@ def test_yes_answers_every_question_with_its_default(credentials_file: Path) -> 
     inputs = choose(
         ["--mode", "live", "--credentials", str(credentials_file), "-y"], None
     )
-    assert (inputs.runtime, inputs.credentials.client_id) == ("native", "test-client")
+    assert (inputs.runtime, inputs.credentials["client_id"]) == (
+        "native",
+        "test-client",
+    )
 
 
 def test_wrong_answers_are_asked_again(
-    tmp_path: Path, credentials_file: Path, monkeypatch: pytest.MonkeyPatch
+    credentials_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(smoketest, "docker_running", lambda: False)
-    absent, present = str(tmp_path / "absent.json"), str(credentials_file)
-    asked, ask = replies("remote", "live", "docker", "", absent, present, "maybe", "y")
-    inputs = choose([], ask)
+    asked, ask = replies("remote", "live", "docker", "", "maybe", "y")
+    inputs = choose(["--credentials", str(credentials_file)], ask)
     assert (inputs.mode, inputs.runtime) == ("live", "native")
-    assert inputs.credentials_file == credentials_file and len(asked) == 8
+    assert inputs.credentials["client_id"] == "test-client" and len(asked) == 6
+
+
+def test_credentials_are_never_asked_for_visibly(
+    credentials: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(smoketest, "read_credentials", lambda: credentials)
+    asked, ask = replies("yes")
+    inputs = choose(["--mode", "live", "--runtime", "native"], ask)
+    assert inputs.credentials == credentials
+    assert len(asked) == 1 and asked[0].startswith("Send two synthetic essays")
 
 
 def test_bad_switches_stop_before_anything_starts(
@@ -74,7 +88,7 @@ def test_bad_switches_stop_before_anything_starts(
     with pytest.raises(SystemExit, match="--runtime: Docker is not running"):
         choose(["--runtime", "docker", "--yes"], None)
     absent = str(tmp_path / "absent.json")
-    with pytest.raises(SystemExit, match="--credentials: No credentials file"):
+    with pytest.raises(SystemExit, match="--credentials: Cannot read credentials"):
         choose(["--mode", "live", "--credentials", absent, "--yes"], None)
 
 
@@ -95,16 +109,20 @@ def test_without_input_the_missing_switch_is_named() -> None:
 
 @pytest.mark.parametrize("mode", ["stub", "live"])
 def test_the_checks_pass_against_a_working_intermediary(
-    mode: str, stub_settings: Settings, live_settings: Settings
+    mode: str, stub_settings: Settings, live_settings: Settings, unlock: Unlock
 ) -> None:
     settings = {"stub": stub_settings, "live": live_settings}[mode]
     transport = httpx.MockTransport(FakeApi()) if mode == "live" else None
     with serve(settings, transport) as client:
+        if mode == "live":
+            unlock(client)
         summary = smoketest.check(SafeMatchClient(http=client), timeout=10)
     assert summary.startswith("the paraphrase found its original")
 
 
-def test_rejected_credentials_fail_with_a_hint(live_settings: Settings) -> None:
+def test_rejected_credentials_fail_with_a_hint(
+    live_settings: Settings, unlock: Unlock
+) -> None:
     api = FakeApi()
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -113,14 +131,13 @@ def test_rejected_credentials_fail_with_a_hint(live_settings: Settings) -> None:
         return api(request)
 
     with serve(live_settings, httpx.MockTransport(handler)) as client:
+        unlock(client)
         with pytest.raises(smoketest.SmokeError, match="unauthorized.*redeploys"):
             smoketest.check(SafeMatchClient(http=client), timeout=10)
 
 
-def test_the_log_check_names_what_leaked(
-    tmp_path: Path, credentials_file: Path, credentials: dict
-) -> None:
-    log, loaded = tmp_path / "intermediary.log", load_credentials(credentials_file)
+def test_the_log_check_names_what_leaked(tmp_path: Path, credentials: dict) -> None:
+    log = tmp_path / "intermediary.log"
     for leak, kind in [
         (smoketest.INVESTIGATOR, "an email address"),
         (smoketest.synthetic_sha256("original"), "a file hash"),
@@ -128,10 +145,10 @@ def test_the_log_check_names_what_leaked(
     ]:
         log.write_text(f"INFO | safe_match_intermediary | {leak}\n")
         with pytest.raises(smoketest.SmokeError, match=kind):
-            smoketest.check_log(log, loaded)
+            smoketest.check_log(log, credentials)
 
 
-def test_containers_use_loopback_and_read_only_credentials(
+def test_containers_use_loopback_and_never_see_credentials_outside(
     tmp_path: Path, credentials_file: Path
 ) -> None:
     inputs = choose(
@@ -139,7 +156,7 @@ def test_containers_use_loopback_and_read_only_credentials(
     )
     options = " ".join(smoketest.container_options(inputs, 5555, tmp_path))
     assert "--publish 127.0.0.1:5555:8090" in options
-    assert f"{credentials_file}:{smoketest.SECRET}:ro" in options
+    assert str(credentials_file) not in options and "test-secret" not in options
 
 
 def test_a_native_stub_run_passes(

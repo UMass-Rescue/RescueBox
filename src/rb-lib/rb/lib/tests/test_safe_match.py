@@ -101,7 +101,7 @@ def test_uploads_send_only_given_fields() -> None:
         (refuse, "intermediary_unavailable", True),
         (stall, "intermediary_timeout", True),
         (answer(503, "remote_unavailable"), "remote_unavailable", True),
-        (answer(503, "not_configured"), "not_configured", False),
+        (answer(503, "locked"), "locked", False),
         (answer(503, "remote_unauthorized"), "remote_unauthorized", False),
         (lambda r: httpx.Response(500, text="oops"), "intermediary_error", False),
     ],

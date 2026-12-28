@@ -1,9 +1,12 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 
 from safe_match_intermediary.config import Settings
+from safe_match_intermediary.unlock import send
 
 CREDENTIALS = {
     "description": "Test server, contact ops@example.org",
@@ -28,10 +31,16 @@ def credentials_file(tmp_path: Path, credentials: dict) -> Path:
 
 
 @pytest.fixture
-def live_settings(tmp_path: Path, credentials_file: Path) -> Settings:
-    return Settings("live", "127.0.0.1", 8090, tmp_path, credentials_file)
+def live_settings(tmp_path: Path) -> Settings:
+    return Settings("live", "127.0.0.1", 8090, tmp_path)
 
 
 @pytest.fixture
 def stub_settings(tmp_path: Path) -> Settings:
-    return Settings("stub", "127.0.0.1", 8090, tmp_path, tmp_path / "none.json")
+    return Settings("stub", "127.0.0.1", 8090, tmp_path)
+
+
+@pytest.fixture
+def unlock(tmp_path: Path, credentials: dict) -> Callable[[httpx.Client], None]:
+    """Give a live intermediary the test credentials, as the unlock command does."""
+    return lambda client: send(client, tmp_path, credentials)
