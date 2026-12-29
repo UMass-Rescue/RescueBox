@@ -125,9 +125,8 @@ async def frame(active: str = "", title: str | None = None, subtitle: str | None
     except Exception:  # noqa: BLE001
         cases = []
     with ui.header().classes("rb-header items-center px-4 py-2 gap-4"):
-        raw('<img src="/icons/logo.png" style="height:40px">').on("click", lambda: ui.navigate.to("/")).classes("cursor-pointer")
+        raw('<img src="/icons/logo-white.png" alt="RescueBox" style="height:40px">').on("click", lambda: ui.navigate.to("/")).classes("cursor-pointer")
         if guided:
-            ui.label("RescueBox").classes("text-white text-lg font-bold")
             ui.space()
             if nav:
                 with ui.row().classes("rb-nav items-center gap-1"):
