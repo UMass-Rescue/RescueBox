@@ -60,7 +60,7 @@ def note(text: str, icon: str = "info", tone: str = "slate", under: Callable[[],
 
 def lead(text: str) -> None:
     """How far an automatic result can be trusted."""
-    note("A lead, not proof. " + text, "rule", "amber")
+    note(text, "rule", "amber")
 
 
 def ago(v: str | None) -> str:

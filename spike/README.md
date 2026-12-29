@@ -43,7 +43,7 @@ where you left off*; finished ones are under **Completed tasks**, where they can
   `guides_def.py` knows the order of the steps.
 * Steps that find files open them in Review (`review_button` in `pages_guided.py`, `POST /review/results`). Review shows why each file is there, next to the
   picture it matched, and offers bulk tagging; **Back to your steps** returns to the step. A tag on a transcript goes to its recording.
-* Known files are filtered out of the review but still counted. Every automatic result is labeled *A lead, not proof*.
+* Known files are filtered out of the review but still counted. Automatic results come with a note on what the tool can get wrong.
 * Steps say what RescueBox can't do yet: video stills, a phone's messages by person, telling AI-generated from edited,
   reading words in pictures, and searching other computers.
 * Confirming authority to view the files locks the later steps of that workflow only. The workspace doesn't check it.

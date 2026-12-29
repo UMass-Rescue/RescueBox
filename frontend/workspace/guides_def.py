@@ -95,7 +95,7 @@ WORKFLOWS: dict[str, Workflow] = {w.key: w for w in [
             Step("match", "Search every device", "RescueBox compares the reported files with every file on the devices.",
                  "One search covers all the devices.", ("match",), ("DET-16",)),
             Step("check", "Check each match yourself", "Compare each suggested match with the reported file and decide whether it's the same picture. The details beside it show where it was and its dates.",
-                 "A match is a lead, not proof. Only the ones you confirm are listed as found.", ("check",), ("NOV-4", "DET-8")),
+                 "Only the matches you confirm are listed as found.", ("check",), ("NOV-4", "DET-8")),
             Step("result", "Create the report", "Get a report that shows which reported files were on which device, and where.",
                  "It shows that the suspect's devices held the files that were reported.", ("report",), ("DET-10", "DET-16")),
         ]),

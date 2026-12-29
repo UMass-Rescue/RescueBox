@@ -674,8 +674,6 @@ async def review_session(sid: int, blur: int | None = None, blur_text: int | Non
                     ui.label(h).classes("text-sm font-semibold")
                 if m.get("note"):
                     ui.label(m["note"]).classes("text-xs")
-                if guide:
-                    ui.label("A lead, not proof.").classes("text-xs rb-muted")
         if m.get("hits") and opts.get("picks") and guide:
             chosen = {p["id"] for p in gstate.get(opts["picks"]) or []}
             ui.label("PASSAGES FOUND: TICK THE ONES FOR THE REPORT").classes("text-xs font-bold rb-muted")
