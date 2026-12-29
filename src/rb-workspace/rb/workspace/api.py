@@ -131,7 +131,10 @@ def list_archives(case_id: int | None = None) -> list[dict]:
         "(SELECT coalesce(sum(af.size),0) FROM archive_files af WHERE af.archive_id=a.id) AS bytes, "
         "(SELECT string_agg(c.case_number, ', ') FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS cases, "
         "(SELECT coalesce(json_agg(json_build_object('id', c.id, 'case_number', c.case_number) ORDER BY c.case_number), CAST('[]' AS json)) "
-        " FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS case_refs "
+        " FROM case_archives ca JOIN cases c ON c.id=ca.case_id WHERE ca.archive_id=a.id) AS case_refs, "
+        # the job that is adding its files now
+        "(SELECT max(j.id) FROM jobs j WHERE a.status='importing' AND j.type='import' AND j.status IN ('queued', 'running') "
+        " AND CAST(j.params->>'archive_id' AS int)=a.id) AS import_job "
         "FROM archives a WHERE a.status <> 'deleting'"
     )
     if case_id:
@@ -208,6 +211,15 @@ def start_import(body: dict = Body(...)) -> dict:
     params = {"archive_id": aid, **({"guide": body["guide"]} if body.get("guide") else {})}
     jid = jobs.submit("import", f"Import '{label}'", params, case_id=body.get("case_id"))
     return {"archive_id": aid, "job_id": jid, "label": label}
+
+
+@router.post("/archives/{aid}/resume")
+def resume_import(aid: int, body: dict = Body(default={})) -> dict:
+    """Finish an import that was canceled, failed or was interrupted."""
+    try:
+        return {"job_id": importer.resume(aid, body.get("case_id"), body.get("guide"))}
+    except (KeyError, ValueError, FileNotFoundError) as e:
+        raise _err(e) from e
 
 
 # --- files -------------------------------------------------------------------

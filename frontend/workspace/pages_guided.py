@@ -667,19 +667,46 @@ def title(text: str) -> None:
     ui.label(text).classes("text-lg font-bold")
 
 
+def import_progress(ctx: Guide, a: dict) -> None:
+    """The progress of files that are being added, wherever that was started. The step is drawn again when it ends."""
+    async def done(_j: dict) -> None:
+        await ctx.redraw()
+
+    StatusLine(a["import_job"], done, reveal=False)
+
+
+def finish_button(ctx: Guide, a: dict) -> None:
+    """For files whose import was canceled, failed or was interrupted."""
+    async def go() -> None:
+        button.disable()
+        try:
+            r = await api.post(f"/archives/{a['id']}/resume", {"case_id": ctx.cid, "guide": ctx.tag})
+        except api.ApiError as e:
+            ui.notify(e.detail, type="warning")
+            if e.status == 404:
+                button.enable()
+                return
+        else:
+            if str(a["id"]) in (imports := ctx.state.get("imports") or {}):  # added in this workflow
+                await ctx.save(imports={**imports, str(a["id"]): r["job_id"]})
+        await ctx.redraw()
+
+    button = ui.button("Finish adding", icon="play_arrow", on_click=go).props("outline no-caps dense").classes("px-3 self-start")
+
+
 def need_files(ctx: Guide) -> bool:
     if ctx.evidence:
-        adding = [a for a in ctx.archives if a["id"] in ctx.evidence and a["status"] == "importing"]
-        if adding and not ctx.waiting_shown:  # once per step, and the step updates itself when they're done
-            ctx.waiting_shown = True
+        if ctx.waiting_shown:  # once per step, and the step updates itself when they're done
+            return False
+        ctx.waiting_shown = True
+        mine = [a for a in ctx.archives if a["id"] in ctx.evidence]
+        if adding := [a for a in mine if a.get("import_job")]:
             note("RescueBox is still processing files, so these numbers can still change.", "hourglass_top")
-
-            async def done(_j: dict) -> None:
-                await ctx.redraw()
-
             for a in adding:
-                if jid := (ctx.state.get("imports") or {}).get(str(a["id"])):
-                    StatusLine(jid, done, reveal=False)
+                import_progress(ctx, a)
+        for a in mine:
+            if a["status"] == "failed":
+                note(f"“{a['label']}” wasn't fully added, so results can be missing.", "warning", "amber", under=lambda a=a: finish_button(ctx, a))
         return False
     with card():
         ui.label("There are no files to work on yet.").classes("font-semibold")
@@ -976,17 +1003,15 @@ def archive_rows(ctx: Guide, role: str, choose: bool = True, rows: list[dict] | 
             with ui.column().classes("gap-0 grow"):
                 ui.label(a["label"]).classes("font-semibold")
                 ui.label(plural(a["n_files"], "file") + (f" ({kinds_text(a['by_kind'])})" if a["by_kind"] else "")
-                         if a["status"] != "importing" else "Being added…").classes("text-sm rb-muted")
+                         if a["status"] == "ready" else "Not fully added" if a["status"] == "failed" else "Being added…").classes("text-sm rb-muted")
                 if a not in ctx.archives:
                     ui.label(f"Case {a['cases']}" if a["cases"] else "Not in a case").classes("text-sm rb-muted")
             if a["status"] == "ready":
                 ui.icon("check_circle").classes("text-green-600 text-xl").tooltip("Ready")
-        jid = (ctx.state.get("imports") or {}).get(str(a["id"]))
-        if a["status"] != "ready" and jid:
-            async def done(_j: dict) -> None:
-                await ctx.redraw()
-
-            StatusLine(jid, done, reveal=False)
+            elif a["status"] == "failed":
+                finish_button(ctx, a)
+        if a.get("import_job"):
+            import_progress(ctx, a)
 
 
 async def b_evidence(ctx: Guide, required: bool = True) -> None:
@@ -1047,14 +1072,12 @@ async def b_process(ctx: Guide) -> None:
     ctx.waiting_shown = True  # this block shows the progress itself
     if need_files(ctx):
         return
-    jobs = ctx.state.get("imports") or {}
     busy = False
     for a in ctx.archives:
         if a["id"] not in ctx.evidence:
             continue
         with card():
-            jid = jobs.get(str(a["id"]))
-            if a["status"] == "importing" and jid:
+            if jid := a.get("import_job"):
                 busy = True
 
                 async def done(_j: dict) -> None:
@@ -1065,7 +1088,10 @@ async def b_process(ctx: Guide) -> None:
             else:
                 with ui.row().classes("items-center gap-3"):
                     ui.icon("check_circle" if a["status"] == "ready" else "error").classes("text-2xl " + ("text-green-600" if a["status"] == "ready" else "text-red-600"))
-                    ui.label(f"{a['label']}: " + (f"ready, {plural(a['n_files'], 'file')}" if a["status"] == "ready" else "this didn't finish. Add it again in step 1."))
+                    ui.label(f"{a['label']}: " + (f"ready, {plural(a['n_files'], 'file')}" if a["status"] == "ready" else "this didn't finish."))
+                    if a["status"] == "failed":
+                        ui.space()
+                        finish_button(ctx, a)
     if busy:
         ctx.news["process"] = "RescueBox is still processing files."
         note("You can leave this page and do other work. RescueBox shows a message in the corner when it's done.", "notifications")

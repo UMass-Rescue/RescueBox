@@ -79,7 +79,7 @@ def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool
                 if a.get("ingested_at"):
                     bits.append(f"ingested {str(a['ingested_at'])[:16].replace('T', ' ')}")
                 if a["status"] != "ready":
-                    bits.append(a["status"].upper())
+                    bits.append("NOT FULLY ADDED" if a["status"] == "failed" else a["status"].upper())
                 ui.label(" · ".join(bits)).classes("text-sm rb-muted")
                 if a.get("source_path"):
                     ui.label(a["source_path"]).classes("text-xs font-mono rb-muted")
@@ -98,6 +98,17 @@ def archive_card(a: dict, case: dict | None = None, on_change=None, nested: bool
                     extra()
             with ui.button(icon="more_vert").props("flat round"):
                 with ui.menu():
+                    if a["status"] == "failed":
+                        async def finish_adding():
+                            try:
+                                j = await api.post(f"/archives/{a['id']}/resume", {"case_id": case["id"] if case else None})
+                            except api.ApiError as e:
+                                ui.notify(e.detail, type="warning")
+                                return
+                            ui.navigate.to(f"/jobs/{j['job_id']}")
+
+                        ui.menu_item("Finish adding", finish_adding)
+                        ui.separator()
                     ui.menu_item("Investigate…", lambda: ui.navigate.to(f"/investigate?archive={a['id']}"))
                     ui.menu_item("Transform…", lambda: ui.navigate.to(f"/transform?archive={a['id']}"))
                     ui.menu_item("Review (browse)", lambda: review_archive(a))

@@ -1,6 +1,7 @@
 """Simulated-user smoke tests for the spike UI (needs the spike backend on :8010 with case123 imported)."""
 import asyncio
 import os
+import uuid
 
 import httpx
 import pytest
@@ -100,6 +101,44 @@ async def test_changing_an_earlier_step_reopens_the_later_ones(user: User) -> No
             assert now["state"]["query"] == pic and not now["drift"] and now["undo"] is None
         finally:
             await c.delete(f"{API}/guides/{g['id']}")
+
+
+async def test_canceled_import_can_be_finished(user: User, tmp_path) -> None:
+    for i in range(400):
+        (tmp_path / f"{i}.txt").write_text(f"note {i} {tmp_path}")
+    async with httpx.AsyncClient() as c:
+        async def archive(aid: int) -> dict:
+            return next(a for a in (await c.get(f"{API}/archives")).json() if a["id"] == aid)
+
+        async def ended(jid: int) -> str:
+            for _ in range(200):
+                if (s := (await c.get(f"{API}/jobs/{jid}")).json()["status"]) not in ("queued", "running"):
+                    return s
+                await asyncio.sleep(0.1)
+            return "still running"
+
+        case = (await c.post(f"{API}/cases", json={"case_number": f"UI test import {uuid.uuid4().hex[:8]}"})).json()
+        r = (await c.post(f"{API}/imports", json={"kind": "folder", "path": str(tmp_path), "label": f"unfinished {uuid.uuid4().hex[:8]}", "case_id": case["id"]})).json()
+        g = (await c.post(f"{API}/guides", json={"workflow": "tip", "case_id": case["id"], "step": "known"})).json()
+        try:
+            await c.post(f"{API}/jobs/{r['job_id']}/cancel")
+            assert await ended(r["job_id"]) == "canceled"
+            assert (await archive(r["archive_id"]))["status"] == "failed"
+            await c.patch(f"{API}/guides/{g['id']}", json={"state": {  # not added in this workflow
+                "evidence": [r["archive_id"]], "authorized": {"by": "me", "at": "2026-12-23T10:00:00", "archives": [r["archive_id"]]}}})
+            await user.open(f"/guide/{g['id']}?step=known")
+            await user.should_see("wasn't fully added", retries=20)
+            await user.should_not_see("still processing files")
+            user.find("Finish adding").click()
+            await user.should_not_see("wasn't fully added", retries=100)
+            await user.should_not_see("still processing files", retries=100)
+            a = await archive(r["archive_id"])
+            assert (a["status"], a["n_files"], a["import_job"]) == ("ready", 400, None)
+            assert (await c.post(f"{API}/archives/{r['archive_id']}/resume")).status_code == 409
+        finally:
+            await c.delete(f"{API}/guides/{g['id']}")
+            await c.delete(f"{API}/archives/{r['archive_id']}", params={"confirm_label": r["label"]})
+            await c.delete(f"{API}/cases/{case['id']}")
 
 
 async def test_every_workflow_offers_a_new_case_first(user: User) -> None:

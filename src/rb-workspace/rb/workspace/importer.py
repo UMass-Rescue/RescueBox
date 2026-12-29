@@ -10,7 +10,7 @@ from pathlib import Path
 from rb.workspace import features
 from rb.workspace.config import CACHE_DIR, thumb_path
 from rb.workspace.db import jdump, q, q1, x, xmany
-from rb.workspace.jobs import JobContext, handler
+from rb.workspace.jobs import JobContext, handler, submit
 from rb.workspace.media import SKIP_NAMES, audio_duration, digests, image_derivatives, media_kind
 from rb.workspace.ufdr import index_ufdr, open_zip
 
@@ -55,6 +55,19 @@ def create_archive(kind: str, path: str, label: str, description: str, options: 
     if case_id:
         x("INSERT INTO case_archives(case_id, archive_id) VALUES (:c, :a) ON CONFLICT DO NOTHING", c=case_id, a=aid)
     return aid
+
+
+def resume(aid: int, case_id: int | None = None, guide: dict | None = None) -> int:
+    """Run an import that didn't finish again. What was already worked out about the files is kept."""
+    a = q1("SELECT label, kind, source_path FROM archives WHERE id = :a", a=aid)
+    if a is None:
+        raise KeyError(aid)
+    src = Path(a["source_path"])
+    if not (src.is_file() if a["kind"] == "ufdr" else src.is_dir()):
+        raise FileNotFoundError(f"RescueBox can't find the original files any more: {src}")
+    if not x("UPDATE archives SET status = 'importing' WHERE id = :a AND status = 'failed'", a=aid):
+        raise ValueError(f"'{a['label']}' is already added or being added")
+    return submit("import", f"Import '{a['label']}'", {"archive_id": aid, **({"guide": guide} if guide else {})}, case_id=case_id)
 
 
 def _upsert_file(sha, sha1, md5, size, name, kind, duration=None):

@@ -115,7 +115,14 @@ def submit(job_type: str, title: str, params: dict | None = None, scope: dict | 
 
 def cancel(job_id: int) -> None:
     x("UPDATE jobs SET cancel_requested = true WHERE id=:j", j=job_id)
-    x("UPDATE jobs SET status='canceled', finished_at=now() WHERE id=:j AND status='queued'", j=job_id)
+    if x("UPDATE jobs SET status='canceled', finished_at=now() WHERE id=:j AND status='queued'", j=job_id):
+        _import_ended(q1("SELECT * FROM jobs WHERE id=:j", j=job_id))  # type: ignore[arg-type]
+
+
+def _import_ended(job: dict) -> None:
+    """An import that was canceled or failed leaves its archive "failed", not "importing" for ever. importer.resume finishes it."""
+    if job["type"] == "import":
+        x("UPDATE archives SET status='failed' WHERE id=:a AND status='importing'", a=job["params"]["archive_id"])
 
 
 def get_job(job_id: int) -> dict | None:
@@ -141,10 +148,12 @@ def _run_one(job: dict) -> None:
             j=job["id"], r=jdump(summary or {}),
         )
     except Canceled:
+        _import_ended(job)  # before the job ends, so that a page waiting for it sees the archive as it is
         x("UPDATE jobs SET status='canceled', finished_at=now() WHERE id=:j", j=job["id"])
         x("UPDATE job_steps SET status='skipped' WHERE job_id=:j AND status IN ('pending','running')", j=job["id"])
     except (Exception, SystemExit) as exc:  # noqa: BLE001  some libraries sys.exit() on errors (spaCy downloads)
         log.exception("job %s failed", job["id"])
+        _import_ended(job)
         x(
             "UPDATE jobs SET status='failed', finished_at=now(), error=:e WHERE id=:j",
             j=job["id"], e=f"{exc}\n{traceback.format_exc()[-1500:]}",
@@ -173,5 +182,8 @@ def start_runner() -> None:
     n = x("UPDATE jobs SET status='interrupted', finished_at=now() WHERE status='running'")
     if n:
         log.warning("%d job(s) were running when the backend stopped; marked interrupted", n)
+    # archives whose import didn't finish, unless it's still waiting to run
+    x("UPDATE archives a SET status='failed' WHERE a.status='importing' AND NOT EXISTS (SELECT 1 FROM jobs j "
+      "WHERE j.type='import' AND j.status='queued' AND CAST(j.params->>'archive_id' AS int) = a.id)")
     _runner = threading.Thread(target=_loop, name="rb-workspace-runner", daemon=True)
     _runner.start()
